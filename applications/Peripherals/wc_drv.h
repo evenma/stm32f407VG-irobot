@@ -37,6 +37,15 @@ void wc_lid_motor_open(void);
 void wc_lid_motor_close(void);
 rt_uint16_t wc_lid_motor_get_position(void);
 
+/* ========== 污物口电机（可选） ========== */
+void wc_wwkou_motor_enable(void);
+void wc_wwkou_motor_disable(void);
+void wc_wwkou_motor_dir_on(void);
+void wc_wwkou_motor_dir_off(void);
+void wc_wwkou_motor_open(void);
+void wc_wwkou_motor_close(void);
+rt_uint16_t wc_wwkou_motor_get_position(void);
+
 /* ========== 小水泵（PWM 调速） ========== */
 /* duty: 0~100，对应占空比百分比 */
 #define PWM_TIMER			125000UL//500000UL//125000UL    /* 8K 周期为125us，单位为纳秒ns */
@@ -53,13 +62,14 @@ void wc_clean_rod_stop(void);
 rt_uint16_t wc_clean_rod_get_position(void);
 
 /* ========== 管路分配器步进电机（28型，4步） ========== */
-#define PIPE_POS_FEMALE       0     /* 女士清洁（小便） */
-#define PIPE_POS_SELF_CLEAN   780   /* 自清洁 */
-#define PIPE_POS_ANUS         1480  /* 肛门管路（大便） */
+#define PIPE_POS_FEMALE      1080 // 0     /* 女士清洁（小便） */
+#define PIPE_POS_SELF_CLEAN  1480 // 740   /* 自清洁 */
+#define PIPE_POS_ANUS        480 //  1480  /* 肛门管路（大便） */
 #define PIPE_POS_MAX          1750
 void wc_pipe_distributor_set_position(rt_uint16_t position);
 void wc_pipe_distributor_stop(void);
 rt_uint16_t wc_pipe_distributor_get_position(void);
+void wc_set_pipe_pos(rt_uint16_t position);
 
 /* ========== 紫外灯 ========== */
 void wc_uv_light_on(void);
@@ -103,6 +113,7 @@ rt_uint16_t wc_water_temp_get(void);
 /* ========== 水箱水位开关 ========== */
 rt_bool_t wc_water_tank_high_level(void);   /* RT_TRUE = 高水位 */
 rt_bool_t wc_water_tank_low_level(void);    /* RT_TRUE = 低水位 */
+rt_bool_t wc_warm_tank_low_level(void);    /* RT_TRUE = 低水位 */
 
 /* 马桶圈电机位置（返回角度 0~90）*/
 rt_uint16_t wc_ring_motor_get_position(void);

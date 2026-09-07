@@ -43,6 +43,8 @@ struct rt_event g_stop_evt;
 static rt_bool_t g_single_mode = RT_FALSE;
 
 /* 安全移动参数 */
+#define FORWARD_SAFT_DIS_MM    600    /* 前方障碍物小于0.6米 时停止 */
+#define BACKWORD_SAFT_DIS_MM    400    /* 前方障碍物小于0.4米 时停止 */
 #define SAFE_DISTANCE_MM       100     /* 前方障碍物小于10cm时停止 */
 #define MOVE_DURATION_MS       5000     /* 单次移动动作持续时间（ms）*/
 
@@ -225,6 +227,7 @@ static rt_bool_t is_safe_to_move(MoveDirection_t dir)
     
     switch (dir) {
         case MOVE_DIR_FORWARD:
+					if (sensor_count >= 7) {
             // 检查前左(2)、前右(3)
             if ((dist[2] > 0 && dist[2] < SAFE_DISTANCE_MM) ||
                 (dist[3] > 0 && dist[3] < SAFE_DISTANCE_MM)) {
@@ -232,6 +235,16 @@ static rt_bool_t is_safe_to_move(MoveDirection_t dir)
                 alert_once(RT_TRUE, TALK_DETECT_DISTANCE);
                 return RT_FALSE;
             }
+					}else if(sensor_count == 5){
+						// 检查 前左0 前中1 前右2
+						if ((dist[2] > 0 && dist[2] < FORWARD_SAFT_DIS_MM) ||
+                (dist[1] > 0 && dist[1] < FORWARD_SAFT_DIS_MM) ||
+								(dist[0] > 0 && dist[0] < FORWARD_SAFT_DIS_MM) ) {
+									rt_kprintf("[ASR] Obstacle ahead!\n");
+									alert_once(RT_TRUE, TALK_DETECT_DISTANCE);
+									return RT_FALSE;
+            }
+					}
             break;
         case MOVE_DIR_BACKWARD:
             // 检查后左(6)、后右(7)（注意传感器数量可能只有7，需判断）
@@ -242,7 +255,14 @@ static rt_bool_t is_safe_to_move(MoveDirection_t dir)
                     alert_once(RT_TRUE, TALK_DETECT_DISTANCE);
                     return RT_FALSE;
                 }
-            }
+            }else if(sensor_count == 5){
+							if ((dist[3] > 0 && dist[3] < BACKWORD_SAFT_DIS_MM) || 
+								  (dist[4] > 0 && dist[4] < BACKWORD_SAFT_DIS_MM)) {
+                    rt_kprintf("[ASR] Obstacle behind!\n");
+                    alert_once(RT_TRUE, TALK_DETECT_DISTANCE);
+                    return RT_FALSE;
+                }
+						}
             break;
         case MOVE_DIR_TURN:
             // 检查所有有效传感器
@@ -376,7 +396,7 @@ static void robot_simple_move_forward(void)
 			robot_simple_stop();
 			return;
 		}
-		car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(30, 30));  // 速度 30 rpm
+		car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(45, 45));  // 速度 30 rpm
 		rt_thread_mdelay(500);
 	}    
 //    rt_thread_mdelay(MOVE_DURATION_MS);
@@ -397,7 +417,7 @@ static void robot_simple_move_backward(void)
 //    int16_t right_rpm = (int16_t)(-15);
 //		uint32_t param = CAR_PACK_VEL(left_rpm, right_rpm);  // 左轮在高16位，右轮在低16位	
 //		rt_kprintf("[asr] speed left=%d,right=%d,parm=%d\n",left_rpm,right_rpm,param);
-    car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-15, -15));	
+    car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-30, -30));	
 
 		rt_thread_mdelay(500);
 	}  
@@ -462,9 +482,9 @@ static void auto_charge_thread_entry(void *param)
             timeout = RT_TRUE;
             break;
         }
-        
-        /* 安全检测（前方障碍物）*/
-        if (!is_safe_to_move(MOVE_DIR_FORWARD)) {
+        // 充电是后退不是前进，充电触点在后面
+        /* 安全检测（后方障碍物）*/
+        if (!is_safe_to_move(MOVE_DIR_BACKWARD)) {
             car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
 //            rt_thread_mdelay(200);
 						if(wait_stop_or_timeout(rt_tick_from_millisecond(200)) != 0 ){
@@ -494,7 +514,7 @@ static void auto_charge_thread_entry(void *param)
             continue;
         }
         
-        /* 获取左右接收管水平状态（低2位）*/
+        /* 获取左右接收管水平状态（低2位） 以后方作为参考，左管即为原右边*/
         uint8_t left_hor = ir_get_left_status() & 0x03;
         uint8_t right_hor = ir_get_right_status() & 0x03;
         
@@ -506,7 +526,7 @@ static void auto_charge_thread_entry(void *param)
             if (rt_tick_get_millisecond() - aligned_start >= 2000) {
                 rt_kprintf("[ASR] Aligned for 2 seconds, waiting for voltage\n");
                 // 继续以低速度前进，同时保持检测充电电压
-                car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(5, 5));
+                car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-5, -5));
 //                rt_thread_mdelay(100);
 								if(wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0 ){
 										rt_kprintf("[ASR] Stop event received, exit auto charge\n");
@@ -515,7 +535,7 @@ static void auto_charge_thread_entry(void *param)
                 continue;  // 回到循环顶部检测电压
             }
             // 未达到持续时间，继续直行
-            car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(BASE_SPEED, BASE_SPEED));
+            car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-BASE_SPEED, -BASE_SPEED));
 //            rt_thread_mdelay(50);
 						if(wait_stop_or_timeout(rt_tick_from_millisecond(50)) != 0 ){
 								rt_kprintf("[ASR] Stop event received, exit auto charge\n");
@@ -531,9 +551,9 @@ static void auto_charge_thread_entry(void *param)
         calculate_charge_speed(&left_spd, &right_spd);
         
         rt_kprintf("[ASR] IR: L=0x%02X R=0x%02X -> speed L=%d R=%d\n",
-                   ir_get_left_status(), ir_get_right_status(), left_spd, right_spd);
+                   ir_get_left_status(), ir_get_right_status(), -left_spd, -right_spd);
         
-        car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(left_spd, right_spd));
+        car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-left_spd, -right_spd));
 				
 //        rt_thread_mdelay(100);
 				if(wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0 ){
@@ -712,7 +732,7 @@ static void execute_action(uint8_t cmd_id)
 		case CMD_CONFIRM:
 			{
 					rt_tick_t now = rt_tick_get();
-					if (sewage_confirm_pending && (now - s_last_confirm_tick) < RT_TICK_PER_SECOND * 10) {
+					if (sewage_confirm_pending && (now - s_last_confirm_tick) < RT_TICK_PER_SECOND * 20) {
 							user_action_send_cmd(ACTION_SEWAGE_PUMP, 0);
 							sewage_confirm_pending = RT_FALSE;
 					} else {

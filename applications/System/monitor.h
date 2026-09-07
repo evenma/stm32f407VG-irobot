@@ -34,6 +34,7 @@ typedef struct {
 
 rt_bool_t monitor_get_water_high_level(void);
 rt_bool_t monitor_get_water_low_level(void);
+rt_bool_t monitor_get_warm_low_level(void);
 
 /**
  * @brief Battery voltage in mV (0~25200)

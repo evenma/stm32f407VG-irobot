@@ -169,8 +169,8 @@ typedef struct {
 // 2. 水箱水位状态 (功能号 PKT_FUNC_TOILET)
 typedef struct {
 	  uint8_t sub_cmd;         // = SYS_SUB_WATER_LEVEL
-    uint8_t high_level;     // 0:无水, 1:有水
-    uint8_t low_level;      // 0:有水, 1:缺水
+    uint8_t warm_low_level;     // 0:有水, 1:缺水
+    uint8_t water_low_level;      // 0:有水, 1:缺水
 } PacketReportWaterLevelTypeDef;
 
 // 其他

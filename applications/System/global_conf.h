@@ -22,7 +22,7 @@
 #define APP_VERSION_MAJOR         1
 #define APP_VERSION_MINOR         0
 #define APP_VERSION_PATCH         2
-#define APP_VERSION_STRING        "1.0.7"
+#define APP_VERSION_STRING        "1.0.30"
 
 #define SOFTWARE_VERSION_STR 			APP_VERSION_STRING
 #define HARDWARE_VERSION_STR 			"HW_1.0"
@@ -33,7 +33,7 @@ extern rt_uint8_t enableDebug;
 //#define ULTRASONIC_GPIO         // 使用 hc138+hc125+hc32 方案
 // 超声波最大传感器数量
 #define HC_SR04_NUM               8
-#define ULTRASONIC_485_NUM     		8  //7
+#define ULTRASONIC_485_NUM     		5	//8  //7
 
 //#define IR_CHARGE_VERSION_OLD				// CH2118 21.09
 #define IR_CHARGE_VERSION_NEW     // 新版充电座 ecovucs CH2405 24.10
@@ -273,6 +273,15 @@ enum adc1_channel {
 #define LID_MOTOR_POS_ADC         ADC1_CH12
 
 /**
+ * @brief 污物口电机控制
+ * PB9 = MOSFET 使能，PB8 = 方向继电器，PC1 = 位置反馈 (ADC1_CH11)
+ */
+#define WWKOU_MOTOR_ENABLE_PIN     GET_PIN(B, 9)       // MOSFET 使能
+#define WWKOU_MOTOR_DIR_PIN        GET_PIN(B, 8)       // 方向继电器
+#define WWKOU_MOTOR_POS_PIN        GET_PIN(C, 1)       // 位置反馈
+#define WWKOU_MOTOR_POS_ADC        ADC1_CH11
+
+/**
  * @brief 马桶圈电机控制
  * PB9 = MOSFET 使能，PB8 = 方向继电器，PC1 = 位置反馈 (ADC1_CH11)
  */
@@ -288,9 +297,11 @@ enum adc1_channel {
  * @brief 水箱高低水位开关
  * PB0 = 高水位浮球开关
  * PB1 = 低水位浮球开关
+ * 高水位去除，温水箱有水位监测开关，防干烧
  */
-#define WATER_LEVEL_HIGH_PIN      GET_PIN(B, 0)
+//#define WATER_LEVEL_HIGH_PIN      GET_PIN(B, 0)
 #define WATER_LEVEL_LOW_PIN       GET_PIN(B, 1)
+#define WARM_LEVEL_LOW_PIN				GET_PIN(B, 0)
 
 
 /* ======================== 旋转旋钮配置 ======================== */

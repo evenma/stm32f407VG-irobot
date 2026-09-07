@@ -760,36 +760,51 @@ static void render_ultrasonic_485_page(u8g2_t* u8g2)
 
     uint32_t dist[HC_SR04_NUM] = {0};
     ultrasonic_485_get_distances(dist, HC_SR04_NUM);
-		
-    // 第一行
-    u8g2_DrawStr(u8g2, 8, y, "F:");
-    rt_snprintf(buf, sizeof(buf), dist[2] ? "%4dmm" : "---", dist[2]);
-    u8g2_DrawStr(u8g2, 35, y, buf);
-    rt_snprintf(buf, sizeof(buf), dist[3] ? "%4dmm" : "---", dist[3]);
-    u8g2_DrawStr(u8g2, 85, y, buf);
-    y += 10;
-    // 第二行
-    u8g2_DrawStr(u8g2, 8, y, "L:");
-    rt_snprintf(buf, sizeof(buf), dist[1] ? "%4dmm" : "---", dist[1]);
-    u8g2_DrawStr(u8g2, 35, y, buf);
-    rt_snprintf(buf, sizeof(buf), dist[0] ? "%4dmm" : "---", dist[0]);
-    u8g2_DrawStr(u8g2, 85, y, buf);
-    y += 10;
-    // 第三行
-    u8g2_DrawStr(u8g2, 8, y, "R:");
-    rt_snprintf(buf, sizeof(buf), dist[4] ? "%4dmm" : "---", dist[4]);
-    u8g2_DrawStr(u8g2, 35, y, buf);
-    rt_snprintf(buf, sizeof(buf), dist[5] ? "%4dmm" : "---", dist[5]);
-    u8g2_DrawStr(u8g2, 85, y, buf);
-    y += 10;
-    // 第四行（后方只有中间一个）
-    u8g2_DrawStr(u8g2, 8, y, "B:");
-    rt_snprintf(buf, sizeof(buf), dist[6] ? "%4dmm" : "---", dist[6]);
-    u8g2_DrawStr(u8g2, 35, y, buf);
-		if(HC_SR04_NUM == 8){
-			rt_snprintf(buf, sizeof(buf), dist[7] ? "%4dmm" : "---", dist[7]);
-		}else{
-			u8g2_DrawStr(u8g2, 85, y, "---");   // 右列留空
+		if(ULTRASONIC_485_NUM >= 7){
+			// 第一行
+			u8g2_DrawStr(u8g2, 8, y, "F:");
+			rt_snprintf(buf, sizeof(buf), dist[2] ? "%4dmm" : "---", dist[2]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			rt_snprintf(buf, sizeof(buf), dist[3] ? "%4dmm" : "---", dist[3]);
+			u8g2_DrawStr(u8g2, 85, y, buf);
+			y += 10;
+			// 第二行
+			u8g2_DrawStr(u8g2, 8, y, "L:");
+			rt_snprintf(buf, sizeof(buf), dist[1] ? "%4dmm" : "---", dist[1]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			rt_snprintf(buf, sizeof(buf), dist[0] ? "%4dmm" : "---", dist[0]);
+			u8g2_DrawStr(u8g2, 85, y, buf);
+			y += 10;
+			// 第三行
+			u8g2_DrawStr(u8g2, 8, y, "R:");
+			rt_snprintf(buf, sizeof(buf), dist[4] ? "%4dmm" : "---", dist[4]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			rt_snprintf(buf, sizeof(buf), dist[5] ? "%4dmm" : "---", dist[5]);
+			u8g2_DrawStr(u8g2, 85, y, buf);
+			y += 10;
+			// 第四行（后方只有中间一个）
+			u8g2_DrawStr(u8g2, 8, y, "B:");
+			rt_snprintf(buf, sizeof(buf), dist[6] ? "%4dmm" : "---", dist[6]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			if(HC_SR04_NUM == 8){
+				rt_snprintf(buf, sizeof(buf), dist[7] ? "%4dmm" : "---", dist[7]);
+			}else{
+				u8g2_DrawStr(u8g2, 85, y, "---");   // 右列留空
+			}
+		}else if(ULTRASONIC_485_NUM == 5){
+			// 第一行
+			u8g2_DrawStr(u8g2, 8, y, "F:");
+			rt_snprintf(buf, sizeof(buf), dist[0] ? "%4dmm" : "---", dist[0]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			rt_snprintf(buf, sizeof(buf), dist[2] ? "%4dmm" : "---", dist[2]);
+			u8g2_DrawStr(u8g2, 85, y, buf);
+			y += 10;
+			// 第二行
+			u8g2_DrawStr(u8g2, 8, y, "B:");
+			rt_snprintf(buf, sizeof(buf), dist[3] ? "%4dmm" : "---", dist[3]);
+			u8g2_DrawStr(u8g2, 35, y, buf);
+			rt_snprintf(buf, sizeof(buf), dist[4] ? "%4dmm" : "---", dist[4]);
+			u8g2_DrawStr(u8g2, 85, y, buf);	
 		}
 }
 // 距离转换表（电压 mV -> 距离 mm），按电压从高到低排列
@@ -967,10 +982,15 @@ static void render_water_level_page(u8g2_t* u8g2)
     }
     y += 10;
 		// 第二行：高水位状态
-    if (monitor_get_water_high_level()) {
-        u8g2_DrawStr(u8g2, 8, y, "High Water: FULL");
+//    if (monitor_get_water_high_level()) {
+//        u8g2_DrawStr(u8g2, 8, y, "High Water: FULL");
+//    } else {
+//        u8g2_DrawStr(u8g2, 8, y, "High Water: ---");
+//    }
+		if (monitor_get_warm_low_level()) {
+        u8g2_DrawStr(u8g2, 8, y, "Warm Water: LOW");
     } else {
-        u8g2_DrawStr(u8g2, 8, y, "High Water: ---");
+        u8g2_DrawStr(u8g2, 8, y, "Warm Water: OK");
     }
     y += 10;
     u8g2_DrawHLine(u8g2, 8, y, 112);

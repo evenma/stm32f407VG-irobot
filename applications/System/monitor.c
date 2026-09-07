@@ -116,7 +116,8 @@ static rt_bool_t s_offset_calibrated = RT_FALSE;  // 偏移是否已校准
 static const struct fal_partition * data_part = RT_NULL;
 
 static rt_bool_t s_water_high_level = RT_FALSE;   // 高水位状态
-static rt_bool_t s_water_low_level  = RT_FALSE;   // 低水位状态
+static rt_bool_t s_water_low_level  = RT_FALSE;   // 水箱低水位状态
+static rt_bool_t s_warm_low_level  = RT_FALSE;   // 温水箱低水位状态
 
 static uint8_t last_low_battery = 0;
 
@@ -126,6 +127,7 @@ static uint8_t last_heater_present = 0xFF; // 0:断开,1:连接
 static uint8_t last_cliff_trigger = 0xFF;  // 0:无悬崖,1:有悬崖
 static uint8_t last_water_high = 0xFF;     // 高水位状态
 static uint8_t last_water_low = 0xFF;      // 低水位状态
+static uint8_t last_warm_low = 0xFF;      // 温水箱低水位状态
 static uint16_t last_battery_mv_report = 0;// 用于定时上报电池电压
 static uint8_t charger_event = 0;
 static uint8_t charger_connected = 0;
@@ -511,6 +513,7 @@ static void monitor_thread_entry(void *parameter)
 		int32_t effective_diff = 0;
     rt_bool_t high_level = RT_FALSE;
     rt_bool_t low_level  = RT_FALSE;	
+		rt_bool_t warm_low_level  = RT_FALSE;
     s_filter_buf.index = 0;
     s_filter_buf.ready = 0;
 
@@ -662,11 +665,15 @@ static void monitor_thread_entry(void *parameter)
 						// 读取水位开关（假设低电平表示有水）
 						high_level = wc_water_tank_high_level();
 						low_level  = wc_water_tank_low_level();		
+						warm_low_level = wc_warm_tank_low_level();
 						
 						
 						// 检测状态变化，仅变化时更新 LED
-						if (high_level != s_water_high_level) {
-								led_set_water_full(high_level);
+//						if (high_level != s_water_high_level) {
+//								led_set_water_full(high_level);
+//						}
+						if (warm_low_level != s_warm_low_level) {
+								led_set_water_full(warm_low_level);
 						}
 						if (low_level != s_water_low_level) {
 								led_set_water_low(low_level);
@@ -677,6 +684,7 @@ static void monitor_thread_entry(void *parameter)
 						// 更新全局变量
 						s_water_high_level = high_level;
 						s_water_low_level  = low_level;
+						s_warm_low_level  = warm_low_level;
 						
             // 打印（调试）
             s_print_cnt++;
@@ -750,13 +758,13 @@ static void monitor_thread_entry(void *parameter)
 				}	
 
 				// 水箱水位状态（变化触发）	
-				if (high_level != last_water_high || low_level != last_water_low) {
-						last_water_high = high_level;
+				if (warm_low_level != last_warm_low || low_level != last_water_low) {
+						last_warm_low = warm_low_level;
 						last_water_low = low_level;
 						PacketReportWaterLevelTypeDef water_pkt;
 						water_pkt.sub_cmd = TOILET_SUB_WATER_LEVEL;
-						water_pkt.high_level = high_level;
-						water_pkt.low_level = low_level;
+						water_pkt.warm_low_level = warm_low_level;
+						water_pkt.water_low_level = low_level;
 						uart_packet_send(PKT_FUNC_TOILET, &water_pkt, sizeof(water_pkt));
 				}				
 
@@ -883,11 +891,13 @@ static void monitor_thread_entry(void *parameter)
 									// 恒温控制：仅在加热器电源连接时执行  自动加热开启 + 电源稳定完成 + 水位正常
 									if (g_auto_water_heater_enable&& heater_power_stable_wait == 2 && !wc_water_tank_low_level()) {   // 加热器电源已连接 且 不缺水
 											if (water_temp < low_temp && !wc_water_heater_is_on()) {
-													wc_water_heater_on();
+												    if (!wc_warm_tank_low_level()) {
+																wc_water_heater_on();
+														}													
 											} else if (water_temp >= target_temp && wc_water_heater_is_on()) {
 													wc_water_heater_off();
 											}
-									} else if ((!g_auto_water_heater_enable || wc_water_tank_low_level() || heater_power_stable_wait != 2) && wc_water_heater_is_on()) {
+									} else if ((!g_auto_water_heater_enable || wc_water_tank_low_level() || wc_warm_tank_low_level() || heater_power_stable_wait != 2) && wc_water_heater_is_on()) {
 											// 如果缺水且加热器还在工作，强制关闭加热器（安全保护）
 											wc_water_heater_off();
 											rt_kprintf("[MONITOR] Water level low, forced heater off!\n");
@@ -1009,6 +1019,10 @@ rt_bool_t monitor_get_water_high_level(void)
 rt_bool_t monitor_get_water_low_level(void)
 {
     return s_water_low_level;
+}
+rt_bool_t monitor_get_warm_low_level(void)
+{
+    return s_warm_low_level;
 }
 
 rt_uint32_t monitor_get_battery_voltage(void)

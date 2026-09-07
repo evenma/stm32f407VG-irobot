@@ -27,6 +27,8 @@ typedef enum {
     ACTION_SEAT_CLOSE,            // 关闭马桶圈
     ACTION_LID_OPEN,              // 打开马桶盖
     ACTION_LID_CLOSE,             // 关闭马桶盖
+		ACTION_WWKOU_OPEN,            // 打开污物口电机
+		ACTION_WWKOU_CLOSE,           // 关闭污物口电机	
     ACTION_SET_WATER_HEATER,      // 设置水箱加热（参数：开/关）
     ACTION_SET_WARM_FAN,          // 设置暖风风扇（参数：开/关）
     ACTION_SET_WARM_HEATER,       // 设置暖风电热丝（参数：功率 0~100）

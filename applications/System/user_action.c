@@ -30,7 +30,7 @@ volatile UserActionConfig_t g_action_cfg = {
 	  .clean_rod_fixed_pos_anus = 1285,   // 60mm (1500步/70mm * 60 = 1285.7)
     .clean_rod_fixed_pos_female = CLEAN_ROD_MAX_STEPS, // 70mm
 //    .clean_duration_sec = 40,
-		.clean_duration_sec_anus = 60,
+		.clean_duration_sec_anus = 45,				//60,			
 		.clean_duration_sec_female = 30,
     .dry_duration_sec = 60,
     .small_pump_duty = 70,
@@ -57,6 +57,9 @@ static uint16_t s_water_target_temp = 390;  // 默认 39.0°C
 
 /* 全局变量，默认开启自动加热 */
 volatile rt_bool_t g_auto_water_heater_enable = RT_TRUE;
+
+static void action_wwkou_open(void);
+static void action_wwkou_close(void);
 
 /* ========== 动作执行辅助函数 ========== */
 void user_action_set_water_target_temp(uint16_t temp_0p1c)
@@ -116,7 +119,7 @@ static void stop_all_actions(void)
 		wc_ring_motor_disable();
 }
 
-// 德西欧直流无刷水泵DXO-B01,最大流量40±15%L/min  最大扬程10±1m  0.66L/S   设定5S 3.3L
+// 德西欧直流无刷水泵DXO-B01,最大流量40±15%L/min  最大扬程10±1m  0.66L/S   设定5S 3.3L  8S=5.3L 测试目前水箱只够2-4次冲洗
 /** 冲洗马桶 水量=设定时间*0.33L/S 如9S=3L水，排水水泵比进水快1倍  用水量1.2L,用时10S **/
 static void action_flush_toilet(void)
 {
@@ -128,45 +131,60 @@ static void action_flush_toilet(void)
         return;
     }
 
-    /* 1. 开启大水泵，延时后开排污泵 */
+    /* 1. 开启大水泵  */
 		s_work_status.flush_toilet = RT_TRUE;  
     wc_pump_wash_on();
     rt_kprintf("[ACTION] Pump wash ON\n");
+		
+    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * 3) != 0) {
+        wc_pump_wash_off();
+        return;  // 收到停止信号
+    }		
+		/* 打开排污口 最大3s 同步*/
+		action_wwkou_open();
 
-    /* 等待指定时间后再开启排污泵 */
+    /* 等待指定时间后再开启排污泵 2s*/
     if (wait_stop_or_timeout(RT_TICK_PER_SECOND * g_action_cfg.flush_pump_delay_sec) != 0) {
         wc_pump_wash_off();
         return;  // 收到停止信号
     }
 
 //    wc_sewage_pump_on();
-    rt_kprintf("[ACTION] Sewage pump ON\n");
+//    rt_kprintf("[ACTION] Sewage pump ON\n");
 
     /* 继续运行剩余冲洗时间（总冲洗时间 - 延迟时间） */
-    rt_int32_t remaining_ticks = RT_TICK_PER_SECOND * (g_action_cfg.flush_duration_sec - g_action_cfg.flush_pump_delay_sec);
-    if (remaining_ticks > 0) {
-        if (wait_stop_or_timeout(remaining_ticks) != 0) {
-            // 收到停止信号，需先关排污泵再关大水泵
-//            wc_sewage_pump_off();
-            wc_pump_wash_off();
-					   s_work_status.flush_toilet = RT_FALSE;
-            return;
-        }
-    }
+//    rt_int32_t remaining_ticks = RT_TICK_PER_SECOND * (g_action_cfg.flush_duration_sec - g_action_cfg.flush_pump_delay_sec);
+//    if (remaining_ticks > 0) {
+//        if (wait_stop_or_timeout(remaining_ticks) != 0) {
+//            // 收到停止信号，需先关排污泵再关大水泵
+////            wc_sewage_pump_off();
+//            wc_pump_wash_off();
+//					   s_work_status.flush_toilet = RT_FALSE;
+//            return;
+//        }
+//    }
 
     /* 3. 关闭：先关排污泵，延时后关大水泵 */
 //    wc_sewage_pump_off();
-    rt_kprintf("[ACTION] Sewage pump OFF\n");
+//    rt_kprintf("[ACTION] Sewage pump OFF\n");
 
-    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * g_action_cfg.flush_pump_stop_delay_sec) != 0) {
-        // 收到停止信号，直接关大水泵
-        wc_pump_wash_off();
-			   s_work_status.flush_toilet = RT_FALSE;
-        return;
-    }
+//    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * g_action_cfg.flush_pump_stop_delay_sec) != 0) {
+//        // 收到停止信号，直接关大水泵
+//        wc_pump_wash_off();
+//			   s_work_status.flush_toilet = RT_FALSE;
+//        return;
+//    }
 
     wc_pump_wash_off();
     rt_kprintf("[ACTION] Pump wash OFF\n");
+
+    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * 3) != 0) {
+        wc_pump_wash_off();
+        return;  // 收到停止信号
+    }	
+		/* 等待3s再关闭污物口 */
+		action_wwkou_close();
+		
 		s_work_status.flush_toilet = RT_FALSE;
     rt_kprintf("[ACTION] Flush toilet done\n");
 }
@@ -369,14 +387,14 @@ static void action_self_clean(void)
     wc_clean_rod_set_position(0);
     // 2. 管路分配器切换到自清洁位置
     wc_pipe_distributor_set_position(PIPE_POS_SELF_CLEAN);
-    // 3. 小水泵低功率运行（20%）
+    // 3. 小水泵低功率运行（20%）低功率吸不上水，正常功率即可
     uint8_t original_duty = g_action_cfg.small_pump_duty;
-    wc_small_pump_set_duty(20);
+    wc_small_pump_set_duty(70);
     wc_small_pump_enable(RT_TRUE);
 
-    // 4. 等待5秒或用户停止
+    // 4. 等待15秒或用户停止
     rt_tick_t start = rt_tick_get();
-    rt_tick_t timeout = RT_TICK_PER_SECOND * 5;
+    rt_tick_t timeout = RT_TICK_PER_SECOND * 15;
     rt_bool_t stopped = RT_FALSE;
     while (rt_tick_get() - start < timeout) {
         if (wait_stop_or_timeout(100) != 0) {
@@ -390,7 +408,7 @@ static void action_self_clean(void)
     // 恢复原功率值（可选）
     wc_small_pump_set_duty(original_duty);
     // 管路分配器回零位（可选）
-    wc_pipe_distributor_set_position(0);
+//    wc_pipe_distributor_set_position(0);
 
     if (stopped) {
         rt_kprintf("[ACTION] Self clean stopped by user\n");
@@ -433,13 +451,13 @@ static void action_dry(void)
 }
 
 /* 单独排污泵动作 */
-//特别注意：在管路没水时不能开启，否则直接损坏排污泵，只有在马桶堵塞时可开启
+//特别注意：在管路没水时不能开启，否则直接损坏排污泵，只有在马桶堵塞时可开启 测试6-10秒基本排空
 static void action_sewage_pump(void)
 {
     rt_kprintf("[ACTION] Sewage pump start (3s)\n");
 
     wc_sewage_pump_on();
-    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * 3) != 0) {
+    if (wait_stop_or_timeout(RT_TICK_PER_SECOND * 8) != 0) {
         rt_kprintf("[ACTION] Sewage pump stopped by user\n");
     }
     wc_sewage_pump_off();
@@ -517,6 +535,7 @@ static void action_lid_open(void)
 		}
 		wc_lid_motor_disable();
 		wc_lid_motor_dir_off();
+		action_self_clean();			//	自清洁开启  发现暖水水箱结构上需要十几秒才能上水
 }
 
 static void action_lid_close(void)
@@ -544,6 +563,54 @@ static void action_lid_close(void)
 		wc_lid_motor_disable();
 		wc_lid_motor_dir_off();
 }
+// 污物口电机
+static void action_wwkou_open(void)
+{
+    rt_kprintf("[ACTION] ww kou open start,angle=%d\n",wc_wwkou_motor_get_position());
+    wc_wwkou_motor_open();
+    rt_tick_t start = rt_tick_get();
+    rt_tick_t timeout = RT_TICK_PER_SECOND * 3;
+    while (rt_tick_get() - start < timeout) {
+        rt_uint16_t angle = wc_wwkou_motor_get_position();
+        if (angle >= 80) {
+            rt_kprintf("[ACTION] ww kou opened, angle=%d\n", angle);
+            break;
+        }
+        rt_thread_mdelay(50);
+    }
+		rt_kprintf("[ACTION] ww kou opened, angle=%d\n", wc_wwkou_motor_get_position());
+    if (rt_tick_get() - start >= timeout) {
+        rt_kprintf("[ACTION] ww kou open timeout!\n");
+    }else{
+				rt_thread_mdelay(100); // 多动作一会确保到位
+		}
+		wc_wwkou_motor_disable();
+		wc_wwkou_motor_dir_off();
+}
+
+static void action_wwkou_close(void)
+{
+    rt_kprintf("[ACTION] ww kou close start,angle=%d\n",wc_wwkou_motor_get_position());
+    wc_wwkou_motor_close();
+    rt_tick_t start = rt_tick_get();
+    rt_tick_t timeout = RT_TICK_PER_SECOND * 3;
+    while (rt_tick_get() - start < timeout) {
+        rt_uint16_t angle = wc_wwkou_motor_get_position();
+        if (angle <= 5) {
+            rt_kprintf("[ACTION] Lid closed, angle=%d\n", angle);
+            break;
+        }
+        rt_thread_mdelay(50);
+    }
+		rt_kprintf("[ACTION] ww kou closed, angle=%d\n", wc_wwkou_motor_get_position());
+    if (rt_tick_get() - start >= timeout) {
+        rt_kprintf("[ACTION] ww kou close timeout!\n");
+    }else{
+				rt_thread_mdelay(100); // 多动作一会确保到位
+		}
+		wc_wwkou_motor_disable();
+		wc_wwkou_motor_dir_off();
+}
 
 /* 清洁杆位置调整 */
 static void action_clean_rod_inc(void)
@@ -566,7 +633,7 @@ static void action_clean_rod_dec(void)
     }
 }
 
-/* 水箱加热器控制（需检测供电）*/
+/* 温水水箱加热器控制（需检测供电）*/
 static void action_set_water_heater(rt_bool_t on)
 {
     if (on) {
@@ -576,6 +643,12 @@ static void action_set_water_heater(rt_bool_t on)
             buzzer_beep_once();
             return;
         }
+				// 温水水箱低水位监测 水位过低，加热管干烧
+				if (wc_warm_tank_low_level()) {
+						rt_kprintf("[ACTION] Water level low, cannot warm water!\n");
+						buzzer_beep_once();
+						return;
+				}
         wc_water_heater_on();
     } else {
         wc_water_heater_off();
@@ -668,16 +741,22 @@ static void user_action_thread_entry(void *param)
 								}
                 break;
             case ACTION_SEAT_OPEN:
-                action_seat_open();
+               // action_seat_open();
                 break;
             case ACTION_SEAT_CLOSE:
-                action_seat_close();
+             //   action_seat_close();
                 break;
             case ACTION_LID_OPEN:
                 action_lid_open();
                 break;
             case ACTION_LID_CLOSE:
                 action_lid_close();
+                break;
+						case ACTION_WWKOU_OPEN:
+                action_wwkou_open();
+                break;
+            case ACTION_WWKOU_CLOSE:
+                action_wwkou_close();
                 break;
             case ACTION_SET_WATER_HEATER:									//第三方来调用event,此处无用
                 action_set_water_heater(param_val != 0);
@@ -773,12 +852,7 @@ void user_action_init(void)
     wc_clean_rod_set_position(CLEAN_ROD_MAX_STEPS);
     rt_thread_mdelay(500);   // 等待到达最大位置
     wc_clean_rod_set_position(0);
-    rt_thread_mdelay(500);
-
-    wc_pipe_distributor_set_position(PIPE_POS_MAX);
-    rt_thread_mdelay(500);
-    wc_pipe_distributor_set_position(0);
-    rt_thread_mdelay(500);
+	  // 管路分配器在wc_drv初始化完成
 		
 		if (s_action_thread != RT_NULL) {
         rt_thread_startup(s_action_thread);
@@ -917,7 +991,8 @@ static void print_toilet_status(void)
     // 水位状态
     rt_kprintf("\nWater Level:\n");
     rt_kprintf("  High: %s\n", monitor_get_water_high_level() ? "Yes" : "No");
-    rt_kprintf("  Low:  %s\n", monitor_get_water_low_level() ? "Yes (Water shortage)" : "OK");
+    rt_kprintf("Water  Low:  %s\n", monitor_get_water_low_level() ? "Yes (Water shortage)" : "OK");
+		rt_kprintf("Warm  Low:  %s\n", monitor_get_warm_low_level() ? "Yes (Water shortage)" : "OK");
 
     // 电池信息
     rt_kprintf("\nPower:\n");
@@ -925,8 +1000,9 @@ static void print_toilet_status(void)
 
 	  // 马桶圈和马桶盖角度
     rt_kprintf("\nPosition:\n");
-    rt_kprintf("  Seat angle: %d°\n", wc_ring_motor_get_position());
+//    rt_kprintf("  Seat angle: %d°\n", wc_ring_motor_get_position());
     rt_kprintf("  Lid angle:  %d°\n", wc_lid_motor_get_position());
+		rt_kprintf("  wwkou angle:  %d°\n", wc_wwkou_motor_get_position());
 		// 清洁杆当前步数（可选）
     rt_kprintf("  Clean rod steps: %d\n", wc_clean_rod_get_position());
 		rt_kprintf("  pipe distributor steps: %d\n", wc_pipe_distributor_get_position());
@@ -997,6 +1073,17 @@ static void cmd_lid_close(void)
     user_action_send_cmd(ACTION_LID_CLOSE, 0);
     rt_kprintf("[CMD] Lid close command sent\n");
 }
+/* 命令: toilet wwkou open/close  污物口电机开启和放下*/
+static void cmd_wwkou_open(void)
+{
+    user_action_send_cmd(ACTION_WWKOU_OPEN, 0);
+    rt_kprintf("[CMD] Lid open command sent\n");
+}
+static void cmd_wwkou_close(void)
+{
+    user_action_send_cmd(ACTION_WWKOU_CLOSE, 0);
+    rt_kprintf("[CMD] Lid close command sent\n");
+}
 
 /* 命令: toilet sewage 排污泵*/
 /* 单独排污泵动作（带用户确认） */
@@ -1041,6 +1128,35 @@ static void cmd_set_heater_power(int power)
     rt_kprintf("[CMD] Set warm heater power to %d\n", power);
 }
 
+// 寻找管路分配器接口
+static void autoPipe()
+{
+	rt_uint16_t pos=0;
+		rt_kprintf("autoPipe start\r\n");
+		wc_pipe_distributor_set_position(pos);
+		rt_thread_delay(500);
+		wc_set_pipe_pos(PIPE_POS_MAX);
+		wc_pipe_distributor_set_position(pos); //强制归零
+	
+		cmd_set_pump_duty(70);
+		wc_small_pump_enable(RT_TRUE);	// 小水泵
+		rt_thread_delay(5000);  // 等水	
+		while(1){
+			rt_kprintf("~%d,",pos);
+			if (wait_stop_or_timeout(500) != 0) {
+					wc_pump_wash_off();
+					return;  // 收到停止信号
+			}
+			if(pos > PIPE_POS_MAX){
+				wc_small_pump_enable(RT_FALSE);  
+				return;				
+			}
+			pos += 40;	// 单次走的步数
+			wc_pipe_distributor_set_position(pos);
+		}	
+		// 结论  480 1040  1640
+}
+
 /* 主命令解析函数 */
 static void toilet_cmd(int argc, char **argv)
 {
@@ -1048,11 +1164,11 @@ static void toilet_cmd(int argc, char **argv)
         rt_kprintf("Usage: toilet <command> [param]\n");
         rt_kprintf("Commands:\n");
         rt_kprintf("  flush\n  rear\n  female\n  dry\n  stop\n");
-        rt_kprintf("  seat_open / seat_close\n  lid_open / lid_close\n");
+        rt_kprintf("  seat_open / seat_close\n  lid_open / lid_close / wwkou_open / wwkou_close\n");
         rt_kprintf("  sewage\n  set_pump_duty <0-100>\n  set_heater_power <0-100>\n");
         rt_kprintf("  rod_pos <steps> (0-%d)\n  rod_inc\n  rod_dec\n", CLEAN_ROD_MAX_STEPS);
-				rt_kprintf("  uv_on / uv_off\n  ir_on / ir_off\n");
-			  rt_kprintf("  self_clean\n  pipe_pos\n");
+				rt_kprintf("  uv_on / uv_off\n  ir_on / ir_off / pump_on / pump_off\n");
+			  rt_kprintf("  self_clean\n  pipe_pos / auto_pipe\n");
         rt_kprintf("  clean_mode [fixed|massage]\n  status [on|off]\n");
         return;
     }
@@ -1076,7 +1192,11 @@ static void toilet_cmd(int argc, char **argv)
         cmd_lid_open();
     } else if (strcmp(argv[1], "lid_close") == 0) {     // 马桶盖关闭
         cmd_lid_close();
-    } else if (strcmp(argv[1], "sewage") == 0) {        // 排污泵开启
+    } else if (strcmp(argv[1], "wwkou_open") == 0) {     	// 污物口打开
+        cmd_wwkou_open();
+    } else if (strcmp(argv[1], "wwkou_close") == 0) {     // 污物口关闭
+        cmd_wwkou_close();
+    }else if (strcmp(argv[1], "sewage") == 0) {        // 排污泵开启
         cmd_sewage();
     } else if (strcmp(argv[1], "set_pump_duty") == 0) {	// 调节小水泵pwm
         if (argc < 3) {
@@ -1164,9 +1284,19 @@ static void toilet_cmd(int argc, char **argv)
 		}else if (strcmp(argv[1], "ir_off") == 0) {											// 红外灯关闭
 				user_action_send_cmd(ACTION_IR_LIGHT_OFF, 0);
 				rt_kprintf("[CMD] IR light OFF command sent\n");
+		}else if (strcmp(argv[1], "pump_on") == 0) {											// 小水泵开启
+				cmd_set_pump_duty(70);
+				wc_small_pump_enable(RT_TRUE);	// 小水泵
+				rt_kprintf("[CMD] pump on\n");
+		}else if (strcmp(argv[1], "pump_off") == 0) {											//小水泵关闭
+				wc_small_pump_enable(RT_FALSE);
+				rt_kprintf("[CMD] pump off\n");
 		}else if (strcmp(argv[1], "self_clean") == 0) {									// 自清洁
 				user_action_send_cmd(ACTION_SELF_CLEAN, 0);
 				rt_kprintf("[CMD] Self clean command sent\n");
+		}else if (strcmp(argv[1], "auto_pipe") == 0) {									// 自动检测管路分配器
+				autoPipe();
+				rt_kprintf("[CMD] auto detect pipe\n");
 		}else if (strcmp(argv[1], "pipe_pos") == 0) {										// 管路分配器位置设置0 780 1480 1750
 				if (argc < 3) {
 						rt_kprintf("Usage: toilet pipe_pos <position> (0-%d)\n", PIPE_POS_MAX);

@@ -59,8 +59,8 @@ static void small_pump_pwm_init(void)
 }
 
 static void step_motor_pipe_phase(rt_uint8_t phase)
-{
-    switch (phase % 4) {
+{		
+    switch (phase) {
         case 0:
             rt_pin_write(TUBE_STEPPER_OUT5, PIN_HIGH);
             rt_pin_write(TUBE_STEPPER_OUT6, PIN_HIGH);
@@ -85,12 +85,14 @@ static void step_motor_pipe_phase(rt_uint8_t phase)
             rt_pin_write(TUBE_STEPPER_OUT7, PIN_LOW);
             rt_pin_write(TUBE_STEPPER_OUT8, PIN_HIGH);
             break;
+				default:
+						break;
     }
 }
 
 static void step_motor_rod_phase(rt_uint8_t phase)
 {
-	   uint8_t rev = (7 - (phase % 8)) % 8;  
+	   uint8_t rev = (7 - phase) % 8;  
 //    switch (phase % 8) {					// 换相顺序反了
 		switch (rev) {
         case 0:
@@ -245,6 +247,35 @@ void wc_lid_motor_close(void)
     wc_lid_motor_enable();
 }
 
+/* 污物口电机 */
+void wc_wwkou_motor_enable(void)
+{
+    rt_pin_write(WWKOU_MOTOR_ENABLE_PIN, PIN_HIGH);
+}
+void wc_wwkou_motor_disable(void)
+{
+    rt_pin_write(WWKOU_MOTOR_ENABLE_PIN, PIN_LOW);
+}
+void wc_wwkou_motor_dir_on(void)
+{
+    rt_pin_write(WWKOU_MOTOR_DIR_PIN, PIN_HIGH);
+}
+void wc_wwkou_motor_dir_off(void)
+{
+    rt_pin_write(WWKOU_MOTOR_DIR_PIN, PIN_LOW);
+}
+
+void wc_wwkou_motor_open(void)
+{
+	  rt_pin_write(WWKOU_MOTOR_DIR_PIN, PIN_LOW);
+    wc_wwkou_motor_enable();
+}
+void wc_wwkou_motor_close(void)
+{
+	  rt_pin_write(WWKOU_MOTOR_DIR_PIN, PIN_HIGH);
+    wc_wwkou_motor_enable();
+}
+
 /* 小水泵 PWM */
 void wc_small_pump_set_duty(rt_uint8_t duty)
 {
@@ -266,18 +297,19 @@ void wc_clean_rod_set_position(rt_uint16_t position)
 {
     if (position > CLEAN_ROD_MAX_STEPS) position = CLEAN_ROD_MAX_STEPS;
     rt_uint16_t diff, step;
-    if (position == s_clean_rod_pos) return;
-
-    if (position > s_clean_rod_pos) {
+    if (position == s_clean_rod_pos){
+			return;
+		}
+		if (position > s_clean_rod_pos) {   
         diff = position - s_clean_rod_pos;
         for (step = 0; step < diff; step++) {
-            step_motor_rod_phase(step);
+            step_motor_rod_phase(step%8);
             rt_thread_mdelay(2);   /* 速度可调 */
         }
     } else {
         diff = s_clean_rod_pos - position;
         for (step = 0; step < diff; step++) {
-            step_motor_rod_phase(s_clean_rod_pos - step - 1);
+            step_motor_rod_phase((s_clean_rod_pos - step - 1)%8);
             rt_thread_mdelay(2);
         }
     }
@@ -297,22 +329,32 @@ rt_uint16_t wc_clean_rod_get_position(void)
 }
 
 /* 管路分配器步进电机 */
+// 管路分配器   5线，2相，4步， 3mS/步  400PPS 取333pps
+/*
+	功能		位置		阀开程度
+	女性		A-0		100%  
+	自洁		B-740	50%  
+	通便		C-1480 	100%	清洗肛门-便秘患者
+	洗净		D-1720	60%     清洗肛门 = 6.9S
+	管路分配器必须选择到位了才能出水，所以，不用定时器，直接延时函数调用
+*/
 void wc_pipe_distributor_set_position(rt_uint16_t position)
 {
     if (position > PIPE_POS_MAX) position = PIPE_POS_MAX;
     rt_uint16_t diff, step;
-    if (position == s_pipe_pos) return;
-
-    if (position > s_pipe_pos) {
+    if (position == s_pipe_pos){
+			wc_pipe_distributor_stop();
+			return;
+		}else if (position > s_pipe_pos) {   // 正转
         diff = position - s_pipe_pos;
         for (step = 0; step < diff; step++) {
-            step_motor_pipe_phase(step);
+            step_motor_pipe_phase(step%4);
             rt_thread_mdelay(3);
         }
     } else {
         diff = s_pipe_pos - position;
         for (step = diff; step > 0; step--) {
-            step_motor_pipe_phase(step);
+            step_motor_pipe_phase(step%4);
             rt_thread_mdelay(3);
         }
     }
@@ -329,6 +371,11 @@ void wc_pipe_distributor_stop(void)
 rt_uint16_t wc_pipe_distributor_get_position(void)
 {
     return s_pipe_pos;
+}
+// 强制修改管路分配器位置全局变量
+void wc_set_pipe_pos(rt_uint16_t position)
+{
+		s_pipe_pos = position;
 }
 
 /* 紫外灯 */
@@ -468,6 +515,22 @@ rt_uint16_t wc_lid_motor_get_position(void)
     return (rt_uint16_t)lid_adc_to_angle(avg_raw);
 }
 
+/* 污物口电机位置（返回角度 0~90）*/
+rt_uint16_t wc_wwkou_motor_get_position(void)
+{
+    if (!s_adc_dev) return 0;
+
+    rt_uint32_t sum = 0;
+    for (uint8_t i = 0; i < WC_FILTER_WINDOW_SIZE; i++) {
+        rt_adc_enable(s_adc_dev, WWKOU_MOTOR_POS_ADC);
+        rt_uint32_t raw = rt_adc_read(s_adc_dev, WWKOU_MOTOR_POS_ADC);
+        rt_adc_disable(s_adc_dev, WWKOU_MOTOR_POS_ADC);
+        sum += raw;
+    }
+    rt_uint16_t avg_raw = (rt_uint16_t)(sum / WC_FILTER_WINDOW_SIZE);
+    return (rt_uint16_t)lid_adc_to_angle(avg_raw);
+}
+
 /* 圆形旋钮  已改用中断*/
 KnobEvent_t wc_knob_get_event(void)
 {
@@ -510,11 +573,16 @@ rt_uint16_t wc_water_temp_get(void)
 /* 水位开关 高低水位逻辑是反，高水位浮起来离开霍尔，才是逻辑高 ,低水位浮不起来，触发霍尔，逻辑高*/
 rt_bool_t wc_water_tank_high_level(void)
 {
-	return rt_pin_read(WATER_LEVEL_HIGH_PIN) == PIN_HIGH ? RT_TRUE : RT_FALSE;
+//	return rt_pin_read(WATER_LEVEL_HIGH_PIN) == PIN_HIGH ? RT_TRUE : RT_FALSE;
+	return RT_FALSE;
 }
 rt_bool_t wc_water_tank_low_level(void)
 {
     return rt_pin_read(WATER_LEVEL_LOW_PIN) == PIN_HIGH ? RT_FALSE : RT_TRUE;
+}
+rt_bool_t wc_warm_tank_low_level(void)
+{
+    return rt_pin_read(WARM_LEVEL_LOW_PIN) == PIN_HIGH ? RT_FALSE : RT_TRUE;
 }
 
 /* 旋钮中断初始化 */
@@ -583,8 +651,9 @@ void wc_drv_init(void)
 
 //    knob_irq_init();
 
-    rt_pin_mode(WATER_LEVEL_HIGH_PIN, PIN_MODE_INPUT_PULLUP);
+//    rt_pin_mode(WATER_LEVEL_HIGH_PIN, PIN_MODE_INPUT_PULLUP);
     rt_pin_mode(WATER_LEVEL_LOW_PIN, PIN_MODE_INPUT_PULLUP);
+		rt_pin_mode(WARM_LEVEL_LOW_PIN, PIN_MODE_INPUT_PULLUP);
 
     /* 2. PWM 初始化 */
     small_pump_pwm_init();
@@ -598,6 +667,9 @@ void wc_drv_init(void)
     } else {
         rt_kprintf("[WC] ADC device not found!\n");
     }
+	
+		s_pipe_pos = PIPE_POS_MAX;  // 初始化变量为最大值		
+		wc_pipe_distributor_set_position(0); // 强制归零
 
     rt_kprintf("[WC] Smart Toilet driver initialized\n");
 }
