@@ -535,7 +535,7 @@ static void action_lid_open(void)
 		}
 		wc_lid_motor_disable();
 		wc_lid_motor_dir_off();
-		action_self_clean();			//	自清洁开启  发现暖水水箱结构上需要十几秒才能上水
+//		action_self_clean();			//	自清洁开启  发现暖水水箱结构上需要十几秒才能上水
 }
 
 static void action_lid_close(void)

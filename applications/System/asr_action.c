@@ -73,6 +73,14 @@ typedef enum {
 #define BASE_SPEED      10      // 基础直行速度 (rpm)
 #define MAX_SPEED       15      // 最大速度限制
 
+/* ====== 自动回充对位参数 ====== */
+#define ALIGN_BACK_RPM      8       /* 对位阶段基础后退速度 (rpm) */
+#define ALIGN_DIFF_RPM      6       /* 对位阶段速度差幅度 (rpm) */
+#define SEARCH_TURN_RPM    6       /* 搜索时原地旋转速度 (rpm) */
+#define SEARCH_TURN_MS   1500       /* 单次旋转时间（≈25~30°）*/
+#define SEARCH_MAX_FLIPS    6       /* 搜索方向最多翻转次数（左右各3次）*/
+#define APPROACH_RPM        4       /* 完全无信号时低速接近 */
+
 static rt_thread_t charge_thread = RT_NULL;  // 回充电座充电线程
 
 /* 线程入口函数声明 */
@@ -128,68 +136,75 @@ static rt_bool_t is_ir_valid(void)
     return ((left & 0x04) && (right & 0x04));  // bit2 为 1 表示上管收到
 }
 
+/**
+ * @brief 根据左右 IR 水平信号计算对位速度（返回正值，调用方取负发送以倒车）
+ *
+ * 方向约定（与 BLE 控制的 (-15,15)/(15,-15) 语义严格一致）：
+ *   - L 有 R 弱/无 → 充电座偏左 → 车尾向左 (ω<0) → 发送 (-(base-diff), -(base+diff))
+ *   - L 弱/无 R 有 → 充电座偏右 → 车尾向右 (ω>0) → 发送 (-(base+diff), -(base-diff))
+ */
 static void calculate_charge_speed(int16_t *left_speed, int16_t *right_speed)
 {
-    uint8_t left = ir_get_left_status();
-    uint8_t right = ir_get_right_status();
-    
-    // 默认直行速度
-    *left_speed = BASE_SPEED;
-    *right_speed = BASE_SPEED;
-    
-    // 提取左右管状态（bit1:左管, bit0:右管）
-    uint8_t left_hor = left & 0x03;
+    uint8_t left      = ir_get_left_status();
+    uint8_t right     = ir_get_right_status();
+    uint8_t left_hor  = left  & 0x03;
     uint8_t right_hor = right & 0x03;
-    
-    // 偏移方向与程度判断
-    int8_t error = 0;  // 正值表示偏右（需左转），负值表示偏左（需右转）
-    
-    if (left_hor == 0x03 && right_hor == 0x03) {
-        // 完全对准，不调整
-        error = 0;
-    } 
-    else if (left_hor == 0x03 && right_hor == 0x02) {
-        // 左全收，右只收到左管（偏右轻微）
-        error = 2;
+
+    int16_t base = ALIGN_BACK_RPM;
+    int16_t diff = ALIGN_DIFF_RPM;
+
+    /* 偏向等级：+ 表示"L 强 R 弱"（充电座偏左）；- 表示"R 强 L 弱"（偏右）*/
+    int8_t error = 0;
+
+    if      (left_hor == 0x03 && right_hor == 0x03) error =  0;  // 两侧全亮
+    else if (left_hor == 0x03 && right_hor == 0x02) error =  2;  // L全 R少一位
+    else if (left_hor == 0x03 && right_hor == 0x00) error =  5;  // L全 R无
+    else if (left_hor == 0x02 && right_hor == 0x03) error = -2;  // L少一位 R全
+    else if (left_hor == 0x00 && right_hor == 0x03) error = -5;  // L无 R全
+    else if (left_hor == 0x01 && right_hor == 0x03) error = -3;  // L仅右位 R全
+    else if (left_hor == 0x03 && right_hor == 0x01) error =  3;  // L全 R仅右位
+		else if (left_hor == 0x01 && right_hor == 0x01) error = -2;  // ★ 两侧仅右管 → 偏右，往左走
+    else if (left_hor == 0x02 && right_hor == 0x02) error = 2;  // ★ 两侧仅左管 → 偏左，往右走（顺带）
+    else if (left_hor != 0 && right_hor == 0)       error =  4;  // 仅 L 有位
+    else if (left_hor == 0 && right_hor != 0)       error = -4;  // 仅 R 有位
+    else                                            error =  0;  // 全无水平
+
+//    if (error > 0) {
+//        /* 充电座偏左 → 车尾向左 → ω<0 → v_L 小负 / v_R 大负 */
+//        *left_speed  = base - diff;   // 例: 8-6 = 2  → 发送 -2
+//        *right_speed = base + diff;   // 例: 8+6 = 14 → 发送 -14
+//    } else if (error < 0) {
+//        /* 充电座偏右 → 车尾向右 → ω>0 → v_L 大负 / v_R 小负 */
+//        *left_speed  = base + diff;   // 14 → -14
+//        *right_speed = base - diff;   //  2 → -2
+//    } else {
+//        /* 完全对准 */
+//        *left_speed  = base;
+//        *right_speed = base;
+//    }
+
+    if (error != 0) {
+        /* 偏差越大修正越强，偏差 2 用半幅，偏差 4~5 用全幅 */
+        int16_t delta = (abs(error) >= 4) ? diff : (diff / 2);
+        if (error > 0) {
+            *left_speed  = base - delta;   // 8 - 3 = 5
+            *right_speed = base + delta;   // 8 + 3 = 11
+        } else {
+            *left_speed  = base + delta;   // 11
+            *right_speed = base - delta;   //  5
+        }
+    } else {
+        *left_speed  = base;
+        *right_speed = base;
     }
-    else if (left_hor == 0x03 && right_hor == 0x00) {
-        // 左全收，右无（偏右严重）
-        error = 5;
-    }
-    else if (left_hor == 0x02 && right_hor == 0x03) {
-        // 左只收到左管，右全收（偏左轻微）
-        error = -2;
-    }
-    else if (left_hor == 0x00 && right_hor == 0x03) {
-        // 左无，右全收（偏左严重）
-        error = -5;
-    }
-    else if (left_hor == 0x01 || right_hor == 0x01) {
-        // 有右管信号（即外侧管）属于较大偏移，可单独处理
-        if (left_hor == 0x01 && right_hor == 0x03) error = -3;  // 左仅右管，右全收
-        else if (left_hor == 0x03 && right_hor == 0x01) error = 3;
-        else if (left_hor == 0x01 && right_hor == 0x01) error = 0; // 两外侧，可能平行
-        else error = 0;
-    }
-    else {
-        error = 0;
-    }
-    
-    // 根据误差调整速度差
-    if (error > 0) {  // 偏右，需要左转：左轮慢，右轮快
-        *left_speed = BASE_SPEED - error;
-        *right_speed = BASE_SPEED + error;
-    } else if (error < 0) {  // 偏左，需要右转：左轮快，右轮慢
-        *left_speed = BASE_SPEED + (-error);
-        *right_speed = BASE_SPEED - (-error);
-    }
-    
-    // 限幅
-    if (*left_speed > MAX_SPEED) *left_speed = MAX_SPEED;
-    if (*left_speed < -MAX_SPEED) *left_speed = -MAX_SPEED;
+
+    /* 限幅 */
+    if (*left_speed  < 2) *left_speed  = 2;
+    if (*right_speed < 2) *right_speed = 2;
+    if (*left_speed  > MAX_SPEED) *left_speed  = MAX_SPEED;
     if (*right_speed > MAX_SPEED) *right_speed = MAX_SPEED;
-    if (*right_speed < -MAX_SPEED) *right_speed = -MAX_SPEED;
 }
+
 
 static rt_bool_t is_safe_to_move(MoveDirection_t dir)
 {
@@ -462,110 +477,152 @@ static int wait_stop_or_timeout(rt_int32_t timeout_ticks)
     return 0;        // 超时
 }
 
+typedef enum {
+    SEARCH_IDLE = 0,
+    SEARCH_LEFT,       /* 车头向左（车尾向右），ω>0 */
+    SEARCH_RIGHT,      /* 车头向右（车尾向左），ω<0 */
+} SearchState_t;
+
 static void auto_charge_thread_entry(void *param)
 {
     rt_kprintf("[ASR] Auto charge start\n");
- 		rt_uint32_t recv_evt;   
-    /* 1. 释放抱闸，使能电机，进入速度模式 */
+
+    /* 搜索状态机（局部变量，每次线程启动从干净状态开始）*/
+    SearchState_t search_state      = SEARCH_IDLE;
+    rt_tick_t     search_phase_start = 0;
+    uint8_t       search_flip_cnt    = 0;
+
+    /* 1. 释放抱闸、使能电机、进入速度模式 */
     car_action_send_cmd(CAR_CMD_MOVE_START, 0);
     rt_thread_mdelay(100);
-    
+
     rt_tick_t start_tick = rt_tick_get_millisecond();
-    rt_bool_t aligned = RT_FALSE;
-    rt_bool_t timeout = RT_FALSE;
-    rt_tick_t aligned_start = 0;
-    
-    while (1) {				
-        /* 超时检测（60秒）*/
+    rt_bool_t aligned    = RT_FALSE;
+    rt_bool_t timeout    = RT_FALSE;
+    rt_bool_t gave_up    = RT_FALSE;
+
+    while (1) {
+        /* ---- 1. 超时检测（60s）---- */
         if (rt_tick_get_millisecond() - start_tick > 60000) {
             rt_kprintf("[ASR] Auto charge timeout\n");
             timeout = RT_TRUE;
             break;
         }
-        // 充电是后退不是前进，充电触点在后面
-        /* 安全检测（后方障碍物）*/
-        if (!is_safe_to_move(MOVE_DIR_BACKWARD)) {
-            car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
-//            rt_thread_mdelay(200);
-						if(wait_stop_or_timeout(rt_tick_from_millisecond(200)) != 0 ){
-								rt_kprintf("[ASR] Stop event received, exit auto charge\n");
-								break;  // 收到停止命令，退出线程				
-						}
-            continue;
-        }
 
-        /* 优先检测充电电压（物理接触）*/
+        /* ---- 2. 优先检测充电电压（物理接触）---- */
         if (monitor_is_charging() || monitor_get_charger_voltage() > 5000) {
             rt_kprintf("[ASR] Charging voltage detected, docking successful\n");
             aligned = RT_TRUE;
             break;
-        }				
-        
-        /* 红外数据有效性检查 */
-        if (!is_ir_valid()) {
-            rt_kprintf("[ASR] IR invalid (no upper beam), stop and retry\n");
-            car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
-//            rt_thread_mdelay(200);
-						if(wait_stop_or_timeout(rt_tick_from_millisecond(200)) != 0 ){
-								rt_kprintf("[ASR] Stop event received, exit auto charge\n");
-								break;  // 收到停止命令，退出线程				
-						}
-            aligned_start = 0;
+        }
+
+        /* ---- 3. 读取左右 IR 状态 ---- */
+        uint8_t left      = ir_get_left_status();
+        uint8_t right     = ir_get_right_status();
+        uint8_t left_hor  = left  & 0x03;
+        uint8_t right_hor = right & 0x03;
+
+        /* ================================================================
+         * 情况 A：左右都完全对准（0x07 / 0x07）→ 两轮等速后退
+         * ================================================================ */
+        if (left == 0x07 && right == 0x07) {
+            if (search_state != SEARCH_IDLE) {
+                rt_kprintf("[ASR] Search end: fully aligned, back straight\n");
+            }
+            search_state    = SEARCH_IDLE;
+            search_flip_cnt = 0;
+
+            car_action_send_cmd(CAR_CMD_SET_VEL,
+                                CAR_PACK_VEL(-ALIGN_BACK_RPM, -ALIGN_BACK_RPM));
+
+            if (wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0) {
+                rt_kprintf("[ASR] Stop event received, exit auto charge\n");
+                break;
+            }
             continue;
         }
-        
-        /* 获取左右接收管水平状态（低2位） 以后方作为参考，左管即为原右边*/
-        uint8_t left_hor = ir_get_left_status() & 0x03;
-        uint8_t right_hor = ir_get_right_status() & 0x03;
-        
-        /* 判断是否完全对准（左右都收到两个水平管）*/
-        if (left_hor == 0x03 && right_hor == 0x03) {
-            if (aligned_start == 0) {
-                aligned_start = rt_tick_get_millisecond();
+
+        /* ================================================================
+         * 情况 B：至少有一侧有水平信号（0x03/0x02/0x01 等）→ 差速对位
+         * ================================================================ */
+        if (left_hor || right_hor) {
+            if (search_state != SEARCH_IDLE) {
+                rt_kprintf("[ASR] Search end: horizontal beam found, switch to align\n");
             }
-            if (rt_tick_get_millisecond() - aligned_start >= 2000) {
-                rt_kprintf("[ASR] Aligned for 2 seconds, waiting for voltage\n");
-                // 继续以低速度前进，同时保持检测充电电压
-                car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-5, -5));
-//                rt_thread_mdelay(100);
-								if(wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0 ){
-										rt_kprintf("[ASR] Stop event received, exit auto charge\n");
-										break;  // 收到停止命令，退出线程				
-								}
-                continue;  // 回到循环顶部检测电压
+            search_state    = SEARCH_IDLE;
+            search_flip_cnt = 0;
+
+            int16_t left_spd, right_spd;
+            calculate_charge_speed(&left_spd, &right_spd);
+
+            rt_kprintf("[ASR] IR: L=0x%02X R=0x%02X -> speed L=%d R=%d\n",
+                       left, right, -left_spd, -right_spd);
+
+            car_action_send_cmd(CAR_CMD_SET_VEL,
+                                CAR_PACK_VEL(-left_spd, -right_spd));
+
+            if (wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0) {
+                rt_kprintf("[ASR] Stop event received, exit auto charge\n");
+                break;
             }
-            // 未达到持续时间，继续直行
-            car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-BASE_SPEED, -BASE_SPEED));
-//            rt_thread_mdelay(50);
-						if(wait_stop_or_timeout(rt_tick_from_millisecond(50)) != 0 ){
-								rt_kprintf("[ASR] Stop event received, exit auto charge\n");
-								break;  // 收到停止命令，退出线程				
-						}
             continue;
-        } else {
-            aligned_start = 0;
         }
-        
-        /* 根据偏移计算左右速度 */
-        int16_t left_spd, right_spd;
-        calculate_charge_speed(&left_spd, &right_spd);
-        
-        rt_kprintf("[ASR] IR: L=0x%02X R=0x%02X -> speed L=%d R=%d\n",
-                   ir_get_left_status(), ir_get_right_status(), -left_spd, -right_spd);
-        
-        car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(-left_spd, -right_spd));
-				
-//        rt_thread_mdelay(100);
-				if(wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0 ){
+
+	        /* ================================================================
+         * 情况 C：两侧都只有上管（0x04 / 0x04）→ 慢速后退接近
+         *         方向已大致对上，不需要旋转；只需低速靠近让光束
+         *         落到水平接收管上。一旦出现水平信号 → 停车交给主循环对位
+         * ================================================================ */
+        if ((left & 0x04) && (right & 0x04)) {
+            /* 清搜索状态，避免残留 */
+            search_state       = SEARCH_IDLE;
+            search_phase_start = 0;
+            search_flip_cnt    = 0;
+
+            /* 慢速后退接近 */
+            car_action_send_cmd(CAR_CMD_SET_VEL,
+                                CAR_PACK_VEL(-APPROACH_RPM, -APPROACH_RPM));
+
+            /* 50ms 周期检测，比 100ms 稍快，兼顾反应与 CPU */
+            if (wait_stop_or_timeout(rt_tick_from_millisecond(50)) != 0) {
+                rt_kprintf("[ASR] Stop event during approach\n");
+                car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
+                break;
+            }
+
+            /* 立即检查：出现任意水平信号 → 停车收敛，交给主循环 */
+            {
+                uint8_t l = ir_get_left_status();
+                uint8_t r = ir_get_right_status();
+                if ((l & 0x03) || (r & 0x03)) {
+                    rt_kprintf("[ASR] Approach hit L=0x%02X R=0x%02X, stop\n", l, r);
+                    car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
+                    rt_thread_mdelay(200);   // 惯性收敛
+                }
+            }
+            continue;
+        }
+
+//        /* ================================================================
+//         * 情况 D：上管也看不到（0x00 / 0x00 或单侧）→ 低速直行接近
+//         * ================================================================ */
+        search_state    = SEARCH_IDLE;
+        search_flip_cnt = 0;
+
+        car_action_send_cmd(CAR_CMD_SET_VEL,
+                            CAR_PACK_VEL(0, 0));
+
+        if (wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0) {
             rt_kprintf("[ASR] Stop event received, exit auto charge\n");
-            break;  // 收到停止命令，退出线程				
-				}
+            break;
+        }
+				break;
     }
-    
-    /* 停止运动 */
+
+    /* ---------- 停止运动 ---------- */
     car_action_send_cmd(CAR_CMD_STOP, 0);
-    
-    /* 判断结果 */
+
+    /* ---------- 结果判断 ---------- */
     if (aligned) {
         rt_kprintf("[ASR] Docking successful, starting charging\n");
         asr_speak(ASR_TYPE_ANNOUNCER, TALK_CHARGE_START);
@@ -574,11 +631,14 @@ static void auto_charge_thread_entry(void *param)
         rt_kprintf("[ASR] Auto charge timeout\n");
         asr_speak(ASR_TYPE_ANNOUNCER, TALK_CANNOT_CHARGE);
     } else {
-        rt_kprintf("[ASR] Auto charge failed\n");
-//        asr_speak(ASR_TYPE_ANNOUNCER, TALK_CANNOT_CHARGE);
+        rt_kprintf("[ASR] Auto charge failed (gave_up=%d)\n", gave_up);
+        if (gave_up) {
+            asr_speak(ASR_TYPE_ANNOUNCER, TALK_CANNOT_CHARGE);
+        }
     }
-		charge_thread = RT_NULL;   // 直接置空
-		return;
+
+    charge_thread = RT_NULL;
+    return;
 }
 
 void robot_auto_charge(void)

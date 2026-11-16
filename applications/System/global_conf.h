@@ -22,7 +22,7 @@
 #define APP_VERSION_MAJOR         1
 #define APP_VERSION_MINOR         0
 #define APP_VERSION_PATCH         2
-#define APP_VERSION_STRING        "1.0.30"
+#define APP_VERSION_STRING        "1.0.44"
 
 #define SOFTWARE_VERSION_STR 			APP_VERSION_STRING
 #define HARDWARE_VERSION_STR 			"HW_1.0"
@@ -35,8 +35,8 @@ extern rt_uint8_t enableDebug;
 #define HC_SR04_NUM               8
 #define ULTRASONIC_485_NUM     		5	//8  //7
 
-//#define IR_CHARGE_VERSION_OLD				// CH2118 21.09
-#define IR_CHARGE_VERSION_NEW     // 新版充电座 ecovucs CH2405 24.10
+#define IR_CHARGE_VERSION_OLD				// CH2118 21.09
+//#define IR_CHARGE_VERSION_NEW     // 新版充电座 ecovucs CH2405 24.10
 
 /* ========== ADC Device Name ========== */
 #define ADC_DEV_NAME                "adc1"

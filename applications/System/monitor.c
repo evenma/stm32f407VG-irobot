@@ -135,6 +135,8 @@ static uint8_t charger_connected = 0;
 // 水温上报定时计数器（每5秒一次）
 static uint32_t water_temp_report_cnt = 0;
 
+#define CHARGER_DISCONNECT_CONFIRM_MS   3000    // 充电口断开需持续 3 秒才确认
+
 #define HEATER_POWER_STABLE_DELAY_MS  3000       // 等待3秒稳定
 #define CHARGE_TIMEOUT_MS   (8 * 3600 * 1000)   // 8小时超时（毫秒）
 
@@ -541,6 +543,9 @@ static void monitor_thread_entry(void *parameter)
 		static uint8_t left_timeout_cnt = 0, right_timeout_cnt = 0;
 		
 		static rt_bool_t last_heater_state = RT_FALSE; // 上一次加热器状态
+		
+		static uint32_t charger_disconnect_start_ms = 0;   // 首次检测到断开的时刻
+		static rt_bool_t charger_disconnect_timing = RT_FALSE; // 是否正在延时确认
  
 		rt_thread_mdelay(5000);    // 等待系统启动稳定后开启
 
@@ -606,13 +611,20 @@ static void monitor_thread_entry(void *parameter)
 								// 未报警或报警次数未满 10 次
 								if (s_alarm_count < 10) {
 										rt_tick_t now = rt_tick_get();
-										if (now - s_last_alarm_tick >= RT_TICK_PER_SECOND * 10) {  // 10 秒间隔
+										if (now - s_last_alarm_tick >= RT_TICK_PER_SECOND * 2) {  // 2 秒间隔
 												buzzer_beep_once();   // 短促蜂鸣一次，可自定义更合适的警报声
 												s_last_alarm_tick = now;
 												s_alarm_count++;
 												s_low_battery_alarmed = RT_TRUE;
 										}
-								}
+								}else if(!s_charging){   //没有充电，继续报警
+										rt_tick_t now = rt_tick_get();
+										if (now - s_last_alarm_tick >= RT_TICK_PER_SECOND * 30) {  // 30 秒间隔
+												s_last_alarm_tick = now;
+												s_alarm_count = 0;   // 重新报警
+												s_last_low_battery = RT_FALSE;  // 刷新语音报警和LED指示灯
+										}								
+								}																
 							}else if (s_battery_mv >= BATTERY_LOW_ALARM_MV + BATTERY_LOW_HYSTERESIS_MV) {
 							    if (s_last_low_battery) {
 											led_set_battery_low(RT_FALSE);
@@ -712,7 +724,9 @@ static void monitor_thread_entry(void *parameter)
 								print_float(s_scale[MONITOR_CH_CHARGER_SAMPLE], 6, 3, 1);
 								rt_kprintf("\n");
 								rt_kprintf("[MONITOR] charge power=%d W (eff diff=%d mV),current = %d mA\n", s_charge_power_mw/1000, effective_diff,effective_diff*20 );
-            }
+            
+						    rt_kprintf("[MONITOR] IR L=0x%02X R=0x%02X\n",ir_get_left_status(), ir_get_right_status());
+						}
         }
 				
 				// zlac 心跳包检测 
@@ -777,7 +791,7 @@ static void monitor_thread_entry(void *parameter)
 						uart_packet_send(PKT_FUNC_SYS, &bat_pkt, sizeof(bat_pkt));
 				}
 //				// 充电上报 变化触发
-				charger_connected = (s_charger_mv > 5000);
+				charger_connected = (s_charger_mv > 5000) && (s_heater_mv > 5000);
 				if (charger_connected && rt_pin_read(CHARGER_CONTROL_PIN) == PIN_HIGH ) {
 						charger_event = 2; // 充电中
 				} else if (charger_connected) {
@@ -804,11 +818,33 @@ static void monitor_thread_entry(void *parameter)
 						}
 				} else {
 						if (s_charging) {
-								// 充电结束
-								s_charging = RT_FALSE;
-								led_set_color(LED_IDX_CHARGER, LED_COLOR_OFF);  // 关闭充电指示灯
-								rt_kprintf("[MONITOR] Charging stopped\n");
-						}
+							if (!charger_connected) {
+									// ★ 充电中检测到断开：延时 3 秒确认，避免插头瞬时抖动误动作
+									uint32_t now_ms = rt_tick_get_millisecond();
+									if (!charger_disconnect_timing) {
+											charger_disconnect_timing = RT_TRUE;
+											charger_disconnect_start_ms = now_ms;
+											rt_kprintf("[MONITOR] Charger disconnected, waiting %d ms to confirm...\n",
+																 CHARGER_DISCONNECT_CONFIRM_MS);
+									} else if (now_ms - charger_disconnect_start_ms >= CHARGER_DISCONNECT_CONFIRM_MS) {
+											// 确认断开：与充电超时同样的安全处理
+											rt_pin_write(CHARGER_CONTROL_PIN, PIN_LOW);
+											led_set_color(LED_IDX_CHARGER, LED_COLOR_OFF);
+											s_charging = RT_FALSE;
+											charger_disconnect_timing = RT_FALSE;
+											rt_kprintf("[MONITOR] Charger disconnected confirmed, force stop MOSFET\n");
+									}
+							} else {
+									// 连接正常但 MOSFET 已关（如充满/手动停止/超时）→ 正常结束，无需延时
+									charger_disconnect_timing = RT_FALSE;
+									s_charging = RT_FALSE;
+									led_set_color(LED_IDX_CHARGER, LED_COLOR_OFF);
+									rt_kprintf("[MONITOR] Charging stopped\n");
+							}
+					} else {
+							// 本来就没在充电，清掉可能残留的计时标志
+							charger_disconnect_timing = RT_FALSE;
+					}
 				}
 				// 充电超时检查
 				if (s_charging) {
