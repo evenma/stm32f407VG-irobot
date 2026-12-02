@@ -201,10 +201,10 @@ static void packet_motor_handle(pkt_frame_t *frame)
 			for (int i = 0; i < motor_num; i++) {
                 uint8_t id = cmd->element[i].motor_id;
                 float speed = cmd->element[i].speed;  // 单位 rps
-                if (id == 2) {
+                if (id == 1) {
                     left_rps = speed;
                     left_found = 1;
-                } else if (id == 4) {
+                } else if (id == 3) {
                     right_rps = speed;
                     right_found = 1;
                 }
@@ -349,7 +349,19 @@ static void packet_sys_handle(pkt_frame_t *frame)
             rt_kprintf("[SYS] Reboot command received, system will restart in 1s...\n");
             // 延迟 1 秒后重启
             rt_thread_delay(RT_TICK_PER_SECOND);
-            rt_hw_cpu_reset();
+//            rt_hw_cpu_reset();
+				
+				    // 1. 关闭全局中断，防止被其他中断打断
+						rt_hw_interrupt_disable(); 
+						
+						// 2. 执行系统软复位
+						SCB->AIRCR = (0x5FAUL << 16) | (1UL << 2); 
+						
+						// 3. 数据同步屏障，确保指令执行完毕
+						__DSB(); 
+						
+						// 4. 死循环兜底，防止复位生效前代码继续往下执行
+						while(1); 
             break;
 
         default:

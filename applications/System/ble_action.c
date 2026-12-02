@@ -47,7 +47,11 @@ static void ble_conn_callback(void)
 static void ble_disc_callback(void)
 {
     LOG_I("Bluetooth disconnected");
-	ble_connected = RT_FALSE;
+		ble_connected = RT_FALSE;
+		if (asr_action_is_single_mode()) {
+			rt_event_send(&g_stop_evt, EVENT_STOP);   
+		  car_action_send_cmd(CAR_CMD_STOP, 0);
+		}
 }
 
 static void oob_qy_callback(void)

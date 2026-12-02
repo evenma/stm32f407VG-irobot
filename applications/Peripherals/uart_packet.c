@@ -4,6 +4,13 @@
 #include <string.h>
 #include "packet_reports.h"
 
+/* 通用命令 ACK 开关：0=关闭（默认），1=开启 
+* 效果不佳，选择关闭：无序号无法配对、阻塞拖慢通讯、 ACK 会挤占
+*/
+#ifndef ENABLE_CMD_ACK
+#define ENABLE_CMD_ACK 0
+#endif
+
 /* ---------------------------- 硬件配置 ---------------------------- */
 #define UART_DEV_NAME       "uart2"         /* 与上位机通信的串口设备名称 */
 #define UART_BAUDRATE       1000000  // BAUD_RATE_921600/* 波特率需与上位机一致 */
@@ -42,6 +49,7 @@ static rt_device_t s_uart_dev = RT_NULL;
 static rt_mp_t s_frame_mp = RT_NULL;   /* 帧内存池 */
 
 /* ---------------------------- 协议辅助函数 ---------------------------- */
+#if ENABLE_CMD_ACK
 static void send_command_ack(uint8_t func, uint8_t status)
 {
     uint8_t data[3];
@@ -50,6 +58,7 @@ static void send_command_ack(uint8_t func, uint8_t status)
     data[2] = status;            // 0=成功, 非0=错误码
     uart_packet_send(PKT_FUNC_SYS, data, sizeof(data));
 }
+#endif
 /* ---------------------------- 串口接收回调 ---------------------------- */
 /* 串口接收完成中断回调（非 DMA 模式下可用，这里使用 DMA 时需要特殊处理）*/
 /* 由于我们在 Kconfig 中启用了 UART2 RX DMA，RT-Thread 串口驱动会在 DMA 收到数据后
@@ -118,19 +127,21 @@ static void rx_thread_entry(void *param)
 						crc = checksum_crc8((uint8_t *)&s_frame.func, s_frame.data_len + 2);  //从第三位字节开始计算
 //						rt_kprintf("calc_crc=%02X, recv_crc=%02X\n", crc, byte);  // 添加这行
 						if (crc == s_frame.data_and_checksum[s_frame.data_len]) {
-							rt_kprintf("[UART_PKT] Recv frame: func=%d, len=%d, data: ", s_frame.func, s_frame.data_len);
-							for (int i = 0; i < s_frame.data_len; i++) {
-									rt_kprintf("%02X ", s_frame.data_and_checksum[i]);
-							}
-							rt_kprintf("\n");
+//							rt_kprintf("[UART_PKT] Recv frame: func=%d, len=%d, data: ", s_frame.func, s_frame.data_len);
+//							for (int i = 0; i < s_frame.data_len; i++) {
+//									rt_kprintf("%02X ", s_frame.data_and_checksum[i]);
+//							}
+//							rt_kprintf("\n");
+					
 							/* 校验成功，执行回调 */
 							if (s_frame.func < PKT_FUNC_NONE && s_callbacks[s_frame.func] != RT_NULL) {
 								s_callbacks[s_frame.func](&s_frame);
 							}
-							
+#if ENABLE_CMD_ACK							
 							 if (s_frame.func != PKT_FUNC_OTA) {
 										send_command_ack(s_frame.func, 0);   // 0 表示成功
 								}
+#endif							
 						}
 						/* 重置状态机 */
 						memset(&s_frame, 0, sizeof(s_frame));

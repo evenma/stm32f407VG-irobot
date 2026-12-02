@@ -11,12 +11,12 @@
 #include <stdint.h>
 
 // 子命令定义（PKT_FUNC_SYS）
-#define SYS_SUB_CHARGER_EVENT     0x01
+#define SYS_SUB_CHARGER_EVENT     0x01  // 充电状态 注意上报充电状态和下发命令 电量报警阈值 都是 00 01 注意区分
 #define SYS_SUB_HEATER_EVENT      0x02
 #define SYS_SUB_CLIFF             0x03
 #define SYS_SUB_BATTERY_EVENT     0x04
 #define SYS_SUB_IR_SWITCH         0x05   // 红外对射管开关量
-#define SYS_SUB_REBOOT         		0x10      // 重启命令
+#define SYS_SUB_REBOOT         		0x10      // 重启命令 注意这是下发命令
 #define SYS_SUB_CMD_ACK         0x20   // 通用命令确认
 
 // 子命令定义（PKT_FUNC_TOILET）
@@ -163,7 +163,7 @@ typedef struct {
 // 1. 水温(智能马桶) (功能号 PKT_FUNC_TOILET)
 typedef struct {
 		uint8_t sub_cmd;         // = SYS_SUB_WATER_TEMPER
-    uint16_t temperature_c;     // 0.1°C
+    int16_t temperature_c;     // 0.1°C
 } PacketReportWaterTempTypeDef;
 
 // 2. 水箱水位状态 (功能号 PKT_FUNC_TOILET)

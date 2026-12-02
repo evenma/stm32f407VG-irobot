@@ -22,21 +22,28 @@
 #define APP_VERSION_MAJOR         1
 #define APP_VERSION_MINOR         0
 #define APP_VERSION_PATCH         2
-#define APP_VERSION_STRING        "1.0.44"
+#define APP_VERSION_STRING        "1.0.55"
 
 #define SOFTWARE_VERSION_STR 			APP_VERSION_STRING
 #define HARDWARE_VERSION_STR 			"HW_1.0"
 
 extern rt_uint8_t enableDebug;
 
-#define ULTRASONIC_485            // 使用 RS485 方案（实际项目）
-//#define ULTRASONIC_GPIO         // 使用 hc138+hc125+hc32 方案
+/* 不同的硬件配置需要不同的设置 */
+/* 1. 超声波传感器的选择*/ 
+//驱动方式
+//#define ULTRASONIC_485            // 使用 RS485 方案（实际项目）
+#define ULTRASONIC_GPIO         // 使用 hc138+hc125+hc32 方案
 // 超声波最大传感器数量
 #define HC_SR04_NUM               8
 #define ULTRASONIC_485_NUM     		5	//8  //7
-
-#define IR_CHARGE_VERSION_OLD				// CH2118 21.09
-//#define IR_CHARGE_VERSION_NEW     // 新版充电座 ecovucs CH2405 24.10
+/* 2. 充电座的选择*/
+//#define IR_CHARGE_VERSION_OLD				// CH2118 21.09
+#define IR_CHARGE_VERSION_NEW     // 新版充电座 ecovucs CH2405 24.10
+/* 3.加热管电源接口是否存在（后期去掉时改为 0，仅靠充电口判断） */
+#ifndef HEATER_POWER_PORT_PRESENT
+#define HEATER_POWER_PORT_PRESENT   1
+#endif
 
 /* ========== ADC Device Name ========== */
 #define ADC_DEV_NAME                "adc1"

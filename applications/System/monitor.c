@@ -125,6 +125,7 @@ static uint8_t last_low_battery = 0;
 static uint8_t last_charger_event = 0xFF;  // 0:断开,1:连接未充,2:充电中
 static uint8_t last_heater_present = 0xFF; // 0:断开,1:连接
 static uint8_t last_cliff_trigger = 0xFF;  // 0:无悬崖,1:有悬崖
+static uint32_t cliff_report_cnt = 0;
 static uint8_t last_water_high = 0xFF;     // 高水位状态
 static uint8_t last_water_low = 0xFF;      // 低水位状态
 static uint8_t last_warm_low = 0xFF;      // 温水箱低水位状态
@@ -140,6 +141,29 @@ static uint32_t water_temp_report_cnt = 0;
 #define HEATER_POWER_STABLE_DELAY_MS  3000       // 等待3秒稳定
 #define CHARGE_TIMEOUT_MS   (8 * 3600 * 1000)   // 8小时超时（毫秒）
 
+/* ===== 充电座按需探测 =====
+ * MOSFET 开时电池电压会通过 MOSFET 回馈到充电口，无法直接判断断开。
+ * 策略：有功率 → 必然连接（不探测）；无功率持续 5s → 每 30s 关 MOSFET 200ms
+ *       探测充电口是否仍有外部电压。
+ */
+#define ZERO_POWER_CONFIRM_MS       5000     /* 持续无功率 5s 才进入"待探测" */
+#define CHARGER_PROBE_INTERVAL_MS   30000    /* 无功率状态下探测间隔 30s */
+#define CHARGER_PROBE_SETTLE_MS     200      /* 关 MOSFET 后等待放电 */
+#define CHARGER_PROBE_CONFIRM_CNT   2        /* 连续 N 次断开才确认（防抖） */
+#define CHARGER_PROBE_DETECT_MV     5000     /* 探测电压阈值 mV */
+
+/* 充电座按需探测状态 */
+static uint32_t  zero_power_start_ms  = 0;
+static rt_bool_t zero_power_timing    = RT_FALSE;
+static uint32_t  probe_last_tick      = 0;
+static uint32_t  probe_start_tick     = 0;
+static uint8_t   probe_state          = 0;        /* 0=idle, 1=settling */
+static uint8_t   probe_disconnect_cnt = 0;
+static rt_bool_t probe_connected      = RT_TRUE;  /* 探测保持值 */
+
+/* 充电超时锁存（仅用于日志/调试，不影响功能——上位机靠 event=1 + 电池电压决策） */
+static rt_bool_t s_charge_timeout_latched = RT_FALSE;
+
 /* 灯超时自动关闭时间（毫秒）*/
 #define LAMP_AUTO_OFF_TIMEOUT_MS   (30 * 60 * 1000)   // 30分钟
 
@@ -148,6 +172,23 @@ static rt_bool_t s_ir_tracking = RT_FALSE; // 是否正在计时
 static rt_tick_t s_uv_on_tick = 0;
 static rt_bool_t s_uv_tracking = RT_FALSE;
 
+static int32_t  last_l = 0, last_r = 0;
+static rt_bool_t pos_moving = RT_FALSE;
+static rt_bool_t last_pos_mode = RT_FALSE;
+static uint32_t pos_report_cnt = 0;
+static uint8_t  stable_cnt = 0;
+
+
+void monitor_abort_charger_probe(void)
+{
+    /* 探测中途被外部打断：清掉所有探测相关状态，避免下次误判 */
+    probe_state          = 0;          /* 不在探测中 */
+    probe_disconnect_cnt = 0;          /* 断开计数清零（否则下次首探就凑够 2 次误判断开） */
+    zero_power_timing    = RT_FALSE;   /* 无功率计时器复位 */
+    zero_power_start_ms  = 0;
+    probe_connected      = RT_TRUE;    /* 恢复默认"连接"保持值 */
+    probe_last_tick      = rt_tick_get_millisecond();  /* 重置探测周期，避免立即再探 */
+}
 
 /**
  * @brief 保存校准数据到 Flash 分区
@@ -518,8 +559,7 @@ static void monitor_thread_entry(void *parameter)
 		rt_bool_t warm_low_level  = RT_FALSE;
     s_filter_buf.index = 0;
     s_filter_buf.ready = 0;
-
-		static uint32_t pos_report_cnt = 0;
+	
 		static uint32_t temp_report_cnt = 0;
 		static PacketReportMotorVelocityTypeDef vel_pkt = {.sub_cmd = MOTOR_SUB_VELOCITY_STATUS};
 		static PacketReportMotorPositionTypeDef pos_pkt = {.sub_cmd = MOTOR_SUB_POSITION};
@@ -638,8 +678,8 @@ static void monitor_thread_entry(void *parameter)
 								}
 						}					
 							
-						// 检测MOSFET 关闭时，校准静态偏移
-						if (!s_offset_calibrated && rt_pin_read(CHARGER_CONTROL_PIN) == PIN_LOW) {
+						// 检测MOSFET 关闭时，校准静态偏移 （探测期间 MOSFET 也为 LOW，需排除）
+						if (!s_offset_calibrated && rt_pin_read(CHARGER_CONTROL_PIN) == PIN_LOW  && probe_state == 0) {
 								// 计算当前采样电压与电池电压的原始差值（未经 scale）
 								int32_t diff_raw = (int32_t)sample_charger_sample_mv - (int32_t)sample_battery_mv;
 								if (abs(diff_raw) > 10) {  // 偏差超过 10mV 才校准，避免微小抖动
@@ -742,14 +782,50 @@ static void monitor_thread_entry(void *parameter)
 					led_flush();	// led指示灯容易受到干扰，定期重新刷新	
 				}
 				led_counter++;
-				// 电机位置上报（每 20 个周期上报一次，MONITOR_SAMPLE_INTERVAL_MS=50ms → 1s）
-				pos_report_cnt++;
-				if (pos_report_cnt >= 20) {
+				
+				// 电机位置上报
+				rt_bool_t pos_mode = zlac_is_position_mode_ready();
+				/* ① 模式切换：重置状态 + 发基准帧 */
+				if (pos_mode != last_pos_mode) {
 						pos_report_cnt = 0;
-						zlac_get_position(&pos_pkt.left_pos_pulse, &pos_pkt.right_pos_pulse);
-						uart_packet_send(PKT_FUNC_MOTOR, &pos_pkt, sizeof(pos_pkt));
-				}
+						pos_moving = RT_FALSE;
+						stable_cnt = 0;
+						if (pos_mode) {
+								zlac_get_position(&last_l, &last_r);
+								pos_pkt.left_pos_pulse  = last_l;
+								pos_pkt.right_pos_pulse = last_r;
+								uart_packet_send(PKT_FUNC_MOTOR, &pos_pkt, sizeof(pos_pkt));
+						}
+						last_pos_mode = pos_mode;
+				}				
+				/* ② 位置模式：100ms 采样，变化触发 + 稳定 N 次后补发 */
+				if (pos_mode) {
+						pos_report_cnt++;
+						if (pos_report_cnt >= 2) {          /* 50ms × 2 = 100ms */
+								pos_report_cnt = 0;
+								int32_t l, r;
+								zlac_get_position(&l, &r);
+								rt_bool_t changed = (l != last_l || r != last_r);
 
+								if (changed) {
+										stable_cnt = 0;
+										pos_pkt.left_pos_pulse  = l;
+										pos_pkt.right_pos_pulse = r;
+										uart_packet_send(PKT_FUNC_MOTOR, &pos_pkt, sizeof(pos_pkt));
+										last_l = l; last_r = r;
+										pos_moving = RT_TRUE;
+								} else if (pos_moving) {
+										if (++stable_cnt >= 3) {    /* 连续 300ms 不变 → 认定停止 */
+												stable_cnt = 0;
+												pos_pkt.left_pos_pulse  = l;
+												pos_pkt.right_pos_pulse = r;
+												uart_packet_send(PKT_FUNC_MOTOR, &pos_pkt, sizeof(pos_pkt));
+												pos_moving = RT_FALSE;
+										}
+								}
+						}
+				}
+				
 				// 电机温度上报（每 100 个周期上报一次 → 5s）
 				temp_report_cnt++;
 				if (temp_report_cnt >= 100) {
@@ -791,7 +867,29 @@ static void monitor_thread_entry(void *parameter)
 						uart_packet_send(PKT_FUNC_SYS, &bat_pkt, sizeof(bat_pkt));
 				}
 //				// 充电上报 变化触发
-				charger_connected = (s_charger_mv > 5000) && (s_heater_mv > 5000);
+//				charger_connected = (s_charger_mv > 5000) && (s_heater_mv > 5000);
+				/* ========== 充电座连接判断（按需探测）==========
+				 * 判据：
+				 *   - MOSFET 关（未充电/超时/手动停）：无电池回馈，直接看 s_charger_mv
+				 *   - MOSFET 开：
+				 *       · 有功率 → 必有电流回路 → 必然连接（不探测）
+				 *       · 无功率 → 可能充满或断开 → 用 probe_connected（周期性探测刷新）
+				 *   - 加热管接口保留时，s_heater_mv > 5000 作为冗余校验
+				 */
+				if (rt_pin_read(CHARGER_CONTROL_PIN) == PIN_LOW) {
+						/* MOSFET 关：无回馈 */
+						charger_connected = (s_charger_mv > 5000) ? 1 : 0;
+				} else {
+						/* MOSFET 开：有功率必连接；无功率用探测保持值 */
+						charger_connected = (s_charge_power_mw > 0) ? 1 : (probe_connected ? 1 : 0);
+				}
+				#if HEATER_POWER_PORT_PRESENT
+						/* 加热管接口还在时，双重校验更稳 */
+						if (s_heater_mv <= 5000) {
+								charger_connected = 0;
+						}
+				#endif
+				
 				if (charger_connected && rt_pin_read(CHARGER_CONTROL_PIN) == PIN_HIGH ) {
 						charger_event = 2; // 充电中
 				} else if (charger_connected) {
@@ -806,12 +904,80 @@ static void monitor_thread_entry(void *parameter)
 						charge_pkt.power_mw = s_charge_power_mw;
 						uart_packet_send(PKT_FUNC_SYS, &charge_pkt, sizeof(charge_pkt));
 				}
+				
+				/* ========== 充电座按需探测（仅充电中 + MOSFET 开 + 无功率时）========== */
+				if (s_charging && rt_pin_read(CHARGER_CONTROL_PIN) == PIN_HIGH) {
+						uint32_t now = rt_tick_get_millisecond();
+
+						if (s_charge_power_mw > 0) {
+								/* 有功率 → 必然连接，重置无功率计时和探测状态 */
+								zero_power_timing    = RT_FALSE;
+								probe_disconnect_cnt = 0;
+								probe_connected      = RT_TRUE;
+								probe_last_tick      = now;
+						} else {
+								/* 无功率：可能是充满，也可能是断开 */
+
+								/* ① 首次进入无功率：启动 5s 确认计时 */
+								if (!zero_power_timing) {
+										zero_power_start_ms = now;
+										zero_power_timing   = RT_TRUE;
+								}
+
+								/* ② 无功率持续 ≥5s 且距上次探测 ≥30s，才触发探测 */
+								if (probe_state == 0
+										&& (now - zero_power_start_ms >= ZERO_POWER_CONFIRM_MS)
+										&& (now - probe_last_tick  >= CHARGER_PROBE_INTERVAL_MS)) {
+										rt_pin_write(CHARGER_CONTROL_PIN, PIN_LOW);
+										probe_start_tick = now;
+										probe_state = 1;
+								}
+
+								/* ③ 关 MOSFET 200ms 后读充电口电压 */
+								if (probe_state == 1 && (now - probe_start_tick >= CHARGER_PROBE_SETTLE_MS)) {
+										rt_uint32_t raw;
+										rt_adc_enable(s_adc_dev, CHARGER_DETECT_ADC);
+										raw = rt_adc_read(s_adc_dev, CHARGER_DETECT_ADC);
+										rt_adc_disable(s_adc_dev, CHARGER_DETECT_ADC);
+										rt_uint32_t probe_mv = (rt_uint32_t)(
+												adc_raw_to_mv(raw) * s_scale[MONITOR_CH_CHARGER_DET]);
+
+										if (probe_mv < CHARGER_PROBE_DETECT_MV) {
+												/* 充电口无外部电压 → 断开 */
+												if (++probe_disconnect_cnt >= CHARGER_PROBE_CONFIRM_CNT) {
+														rt_kprintf("[MONITOR] Charger probe: DISCONNECTED (mV=%u)\n", probe_mv);
+														probe_connected      = RT_FALSE;
+														probe_disconnect_cnt = 0;
+														/* 保持 MOSFET 关，charger_event 会走断开流程 */
+												} else {
+														/* 首次断开，恢复充电，下次再确认（防抖） */
+														rt_pin_write(CHARGER_CONTROL_PIN, PIN_HIGH);
+												}
+										} else {
+												/* 外部电源仍在（充满/浮充） */
+												probe_disconnect_cnt = 0;
+												probe_connected      = RT_TRUE;
+												rt_pin_write(CHARGER_CONTROL_PIN, PIN_HIGH);
+										}
+										probe_state     = 0;
+										probe_last_tick = rt_tick_get_millisecond();
+								}
+						}
+				} else {
+						/* 未充电 / MOSFET 关：清探测状态 */
+						zero_power_timing    = RT_FALSE;
+						probe_state          = 0;
+						probe_disconnect_cnt = 0;
+						probe_connected      = RT_TRUE;
+				}				
+				
 				// 充电状态变化处理（控制 LED0 和 充电超时记录）
 				if (charger_event == 2) {
 						if (!s_charging) {
 								// 开始充电
 								s_charging = RT_TRUE;
 								s_charge_start_tick = rt_tick_get_millisecond();
+							 s_charge_timeout_latched = RT_FALSE;   // ← 上位机重开成功，清锁存
 								led_set_color(LED_IDX_CHARGER, LED_COLOR_ON);   // 点亮充电指示灯
 								rt_kprintf("[MONITOR] Charging started, timeout set to 8 hours\n");
 								asr_speak(ASR_TYPE_ANNOUNCER,TALK_CHARGE_START);
@@ -854,6 +1020,7 @@ static void monitor_thread_entry(void *parameter)
 								rt_pin_write(CHARGER_CONTROL_PIN, PIN_LOW);
 								led_set_color(LED_IDX_CHARGER, LED_COLOR_OFF);
 								s_charging = RT_FALSE;
+								s_charge_timeout_latched = RT_TRUE;   // ← 锁存标志（仅日志/调试）
 								rt_kprintf("[MONITOR] Charging timeout (8 hours), force stop\n");
 								// 可选：将 charger_event 强制设为断开，避免重复上报
 						}
@@ -861,10 +1028,12 @@ static void monitor_thread_entry(void *parameter)
 				
 				
 //				//悬崖传感器上报 周期检测并变化触发
+				cliff_report_cnt++;
 				read_cliff_sensor(&front_mv, &rear_mv, &cliff_trigger);
 //				rt_kprintf("cliff front %dmv,rear %dmv,trig %d\n",front_mv,rear_mv,cliff_trigger);
 				trigger_val = cliff_trigger ? 1 : 0;
-				if (trigger_val != last_cliff_trigger) {
+				if (trigger_val != last_cliff_trigger || cliff_report_cnt >= 20) {
+						cliff_report_cnt = 0;
 						last_cliff_trigger = trigger_val;
 						cliff_pkt.cliff_trigger = trigger_val;
 						cliff_pkt.front_mv = front_mv;

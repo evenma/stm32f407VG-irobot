@@ -74,4 +74,6 @@ rt_bool_t monitor_is_charging(void);
 /* 获取充电已持续秒数（未充电时返回0）*/
 uint32_t monitor_get_charge_seconds(void);
 
+void monitor_abort_charger_probe(void);
+
 #endif /* PERIPHERALS_MONITOR_H__ */

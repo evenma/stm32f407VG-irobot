@@ -68,6 +68,9 @@ static void car_light_off(void)
 
 static void car_charger_on(void)
 {
+	    /* 若正在探测，先中止，避免探测线程稍后覆盖本次 PIN_HIGH */
+    monitor_abort_charger_probe();
+	
     rt_pin_write(CHARGER_CONTROL_PIN, PIN_HIGH);
     rt_kprintf("[CAR] Charger enabled\n");		
 }
@@ -76,6 +79,8 @@ static void car_charger_off(void)
 {
     rt_pin_write(CHARGER_CONTROL_PIN, PIN_LOW);
     rt_kprintf("[CAR] Charger disabled\n");
+	    /* 通知 monitor 清理探测状态，避免探测线程稍后写回 PIN_HIGH */
+    monitor_abort_charger_probe();     // ← 需要在 monitor 里新增
 }
 
 /* ==================== 安全检测 ==================== */

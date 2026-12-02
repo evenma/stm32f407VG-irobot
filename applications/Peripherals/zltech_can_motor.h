@@ -283,6 +283,8 @@ rt_err_t zlac_clear_fault(void);
 /* 获取速度模式是否就绪 */
 rt_bool_t zlac_is_velocity_mode_ready(void);
 
+rt_bool_t zlac_is_position_mode_ready(void);
+
 /* 获取左右电机使能状态 */
 rt_bool_t zlac_is_left_enabled(void);
 rt_bool_t zlac_is_right_enabled(void);

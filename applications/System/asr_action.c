@@ -75,7 +75,7 @@ typedef enum {
 
 /* ====== 自动回充对位参数 ====== */
 #define ALIGN_BACK_RPM      8       /* 对位阶段基础后退速度 (rpm) */
-#define ALIGN_DIFF_RPM      6       /* 对位阶段速度差幅度 (rpm) */
+#define ALIGN_DIFF_RPM      2       /* 对位阶段速度差幅度 (rpm) */
 #define SEARCH_TURN_RPM    6       /* 搜索时原地旋转速度 (rpm) */
 #define SEARCH_TURN_MS   1500       /* 单次旋转时间（≈25~30°）*/
 #define SEARCH_MAX_FLIPS    6       /* 搜索方向最多翻转次数（左右各3次）*/
@@ -597,7 +597,11 @@ static void auto_charge_thread_entry(void *param)
                 if ((l & 0x03) || (r & 0x03)) {
                     rt_kprintf("[ASR] Approach hit L=0x%02X R=0x%02X, stop\n", l, r);
                     car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
-                    rt_thread_mdelay(200);   // 惯性收敛
+                    //rt_thread_mdelay(200);   // 惯性收敛
+									 if (wait_stop_or_timeout(rt_tick_from_millisecond(100)) != 0) {
+											car_action_send_cmd(CAR_CMD_SET_VEL, CAR_PACK_VEL(0, 0));
+											break;
+									 }
                 }
             }
             continue;

@@ -112,6 +112,11 @@ rt_bool_t zlac_is_velocity_mode_ready(void)
     return s_velocity_mode_ready;
 }
 
+rt_bool_t zlac_is_position_mode_ready(void)
+{
+    return s_position_mode_ready;
+}
+
 rt_bool_t zlac_is_left_enabled(void)
 {
     return s_left_enabled;
@@ -128,6 +133,22 @@ rt_bool_t zlac_is_brake_released(void)
 }
 
 /* 发送 CAN 帧 */
+//static rt_err_t can_send(uint32_t id, uint8_t *data, uint8_t len, rt_bool_t nonblocking)
+//{
+//    struct rt_can_msg msg = {0};
+//    msg.id = id;
+//    msg.ide = RT_CAN_STDID;
+//    msg.rtr = RT_CAN_DTR;
+//    msg.len = len;
+//    msg.nonblocking = nonblocking ? 1 : 0;
+//    memcpy(msg.data, data, len);
+
+//    rt_mutex_take(&s_tx_mutex, RT_WAITING_FOREVER);
+//    rt_size_t ret = rt_device_write(s_can_dev, 0, &msg, sizeof(msg));
+//    rt_mutex_release(&s_tx_mutex);
+//    return (ret == sizeof(msg)) ? RT_EOK : -ZLAC_ERR_CAN_TX;
+//}
+/* 发送 CAN 帧（带重试机制，防止邮箱瞬间被占满导致丢帧） */
 static rt_err_t can_send(uint32_t id, uint8_t *data, uint8_t len, rt_bool_t nonblocking)
 {
     struct rt_can_msg msg = {0};
@@ -138,10 +159,25 @@ static rt_err_t can_send(uint32_t id, uint8_t *data, uint8_t len, rt_bool_t nonb
     msg.nonblocking = nonblocking ? 1 : 0;
     memcpy(msg.data, data, len);
 
-    rt_mutex_take(&s_tx_mutex, RT_WAITING_FOREVER);
-    rt_size_t ret = rt_device_write(s_can_dev, 0, &msg, sizeof(msg));
-    rt_mutex_release(&s_tx_mutex);
-    return (ret == sizeof(msg)) ? RT_EOK : -ZLAC_ERR_CAN_TX;
+    int retry = 3; // 最多尝试 3 次
+    while (retry--) {
+        rt_mutex_take(&s_tx_mutex, RT_WAITING_FOREVER);
+        rt_size_t ret = rt_device_write(s_can_dev, 0, &msg, sizeof(msg));
+        rt_mutex_release(&s_tx_mutex);
+
+        if (ret == sizeof(msg)) {
+            return RT_EOK; // 发送成功，直接返回
+        }
+        
+        // 如果发送失败（如邮箱满），稍微延时让出 CPU，让 CAN 中断有机会把数据发出去
+        if (retry > 0) {
+            rt_thread_mdelay(1); // 间隔 1ms 再重试
+        }
+    }
+    
+    // 3次全部失败
+    rt_kprintf("[ZLAC] CAN TX Failed! ID: 0x%03X\n", id);
+    return -ZLAC_ERR_CAN_TX;
 }
 
 /* 发送 NMT 命令 */
@@ -918,6 +954,12 @@ rt_err_t zlac_init_position_mode(ZlacPositionMode_t mode)
 /* 刷新状态缓存（由 monitor 线程定期调用）*/
 void zlac_refresh_status_cache(void)
 {
+	  if (!s_online) {
+        s_left_enabled = RT_FALSE;
+        s_right_enabled = RT_FALSE;
+        s_brake_released = RT_FALSE;
+        return;
+    }
     // 仅在速度模式或位置模式已初始化时才刷新，避免不必要的 SDO
     if (!s_velocity_mode_ready && !s_position_mode_ready) {
         return;
@@ -1783,80 +1825,183 @@ static void zlac_recover_communication(void)
     rt_kprintf("[ZLAC] Recovery completed.\n");
 }
 
-void zlac_check_heartbeat(void)
-{
-	static uint8_t last_online = 0;
-	static uint32_t last_fault = 0;
-	uint32_t fault = zlac_get_fault_code();
-	static uint32_t last_probe = 0;
-	uint32_t now = rt_tick_get_millisecond();
-//    if (s_last_hb_tick == 0) return;
-//    if (now - s_last_hb_tick > ZLAC_HEARTBEAT_TIMEOUT_MS) {
-//        if (s_online) {
-//            rt_kprintf("[ZLAC] Heartbeat timeout!\n");
-//            s_online = RT_FALSE;
-//					// 上传离线信号
-//        }
-//    } else {
-//        if (!s_online) {
-//            rt_kprintf("[ZLAC] Online again.\n");
-//            s_online = RT_TRUE;
-//					// 上传恢复上线信号
+//void zlac_check_heartbeat(void)
+//{
+//	static uint8_t last_online = 0;
+//	static uint32_t last_fault = 0;
+//	uint32_t fault = zlac_get_fault_code();
+//	static uint32_t last_probe = 0;
+//	uint32_t now = rt_tick_get_millisecond();
+////    if (s_last_hb_tick == 0) return;
+////    if (now - s_last_hb_tick > ZLAC_HEARTBEAT_TIMEOUT_MS) {
+////        if (s_online) {
+////            rt_kprintf("[ZLAC] Heartbeat timeout!\n");
+////            s_online = RT_FALSE;
+////					// 上传离线信号
+////        }
+////    } else {
+////        if (!s_online) {
+////            rt_kprintf("[ZLAC] Online again.\n");
+////            s_online = RT_TRUE;
+////					// 上传恢复上线信号
+////        }
+////    }
+//		   // 主动探测：每 10 秒读取一次错误寄存器 判断通讯是否正常
+
+//    if (now - last_probe >= 10000) {
+//        last_probe = now;
+//        uint8_t err_reg;
+//        if (zlac_sdo_read(0x1001, 0, &err_reg, 1) == RT_EOK) {
+//            s_fail_count = 0;
+//            if (!s_online) {
+//                rt_kprintf("[ZLAC] Communication restored.\n");
+//                s_online = RT_TRUE;
+//            }
+//        } else {
+//            s_fail_count++;
+//            if (s_fail_count >= 3 && s_online) {
+//                rt_kprintf("[ZLAC] Communication lost (probe failed).\n");
+//                s_online = RT_FALSE;
+//                // 尝试恢复，限制频率
+//                if (now - s_last_recovery_tick > 10000) {
+//                    s_last_recovery_tick = now;
+//                    zlac_recover_communication();
+//                }
+//            }
 //        }
 //    }
-		   // 主动探测：每 10 秒读取一次错误寄存器 判断通讯是否正常
+//				    
+//    // 可选：保留原有心跳检测（如果驱动器能正常发送心跳）
+////    if (s_last_hb_tick != 0) {
+////        if (now - s_last_hb_tick > ZLAC_HEARTBEAT_TIMEOUT_MS && s_online) {
+////            rt_kprintf("[ZLAC] Heartbeat timeout.\n");
+////            s_online = RT_FALSE;
+////            if (now - s_last_recovery_tick > 10000) {
+////                s_last_recovery_tick = now;
+////                zlac_recover_communication();
+////            }
+////        }
+////    }
+//		
+//		// 发送故障码
+//		if (fault != last_fault) {
+//				last_fault = fault;
+//				PacketReportMotorFaultTypeDef pkt;
+//				pkt.sub_cmd = MOTOR_SUB_FAULT;
+//				pkt.fault_code = fault;
+//				uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
+//		}
+//		// 发送在线/离线
+//		if (s_online != last_online) {
+//				last_online = s_online;
+//				PacketReportMotorOnlineTypeDef pkt;
+//				pkt.sub_cmd = MOTOR_SUB_ONLINE;
+//				pkt.online = s_online;
+//				uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
+//		}
+//}
 
-    if (now - last_probe >= 10000) {
+void zlac_check_heartbeat(void)
+{
+    static uint8_t last_online = 0;
+    static uint32_t last_fault = 0;
+    static uint32_t last_probe = 0;
+    static uint32_t last_reconnect_attempt = 0; 
+    
+    // 恢复状态机：0=空闲, 1=已发复位, 2=已发启动, 3=已配PDO
+    static uint8_t recover_step = 0; 
+    
+    uint32_t now = rt_tick_get_millisecond();
+
+    // ==========================================================
+    // 1. 在线探测阶段：每 10 秒探测一次
+    // ==========================================================
+    if (s_online && (now - last_probe >= 10000)) {
         last_probe = now;
         uint8_t err_reg;
+        
+        // 注意：SDO读超时默认是 200ms。如果断线，这里会卡 200ms。
+        // 但因为是 10 秒才探测一次，对平均 CPU 占用影响极小。
         if (zlac_sdo_read(0x1001, 0, &err_reg, 1) == RT_EOK) {
-            s_fail_count = 0;
-            if (!s_online) {
-                rt_kprintf("[ZLAC] Communication restored.\n");
-                s_online = RT_TRUE;
-            }
+            s_fail_count = 0; // 通信正常，清零错误计数
         } else {
             s_fail_count++;
-            if (s_fail_count >= 3 && s_online) {
-                rt_kprintf("[ZLAC] Communication lost (probe failed).\n");
+            if (s_fail_count >= 3) { // 连续 3 次失败（30秒），判定掉线
+                rt_kprintf("[ZLAC] Communication lost!\n");
                 s_online = RT_FALSE;
-                // 尝试恢复，限制频率
-                if (now - s_last_recovery_tick > 10000) {
-                    s_last_recovery_tick = now;
-                    zlac_recover_communication();
-                }
+                s_fail_count = 0; 
+                recover_step = 0; // 准备进入恢复流程
+                last_reconnect_attempt = now;
             }
         }
     }
-				    
-    // 可选：保留原有心跳检测（如果驱动器能正常发送心跳）
-    if (s_last_hb_tick != 0) {
-        if (now - s_last_hb_tick > ZLAC_HEARTBEAT_TIMEOUT_MS && s_online) {
-            rt_kprintf("[ZLAC] Heartbeat timeout.\n");
-            s_online = RT_FALSE;
-            if (now - s_last_recovery_tick > 10000) {
-                s_last_recovery_tick = now;
-                zlac_recover_communication();
+
+    // ==========================================================
+    // 2. 离线非阻塞恢复阶段：每 15 秒尝试恢复一次，分步执行
+    // ==========================================================
+    if (!s_online) {
+        // 如果当前没有任何恢复动作，且距离上次尝试超过 15 秒，则启动恢复
+        if (recover_step == 0) {
+            if (now - last_reconnect_attempt >= 15000) {
+                last_reconnect_attempt = now;
+                rt_kprintf("[ZLAC] Reconnect Step 1: Reset Communication\n");
+                zlac_nmt_reset_communication(); // 发送复位，不阻塞
+                recover_step = 1;               // 进入下一步
+            }
+        } 
+        // 下一个 500ms 周期，发启动指令
+        else if (recover_step == 1) {
+            rt_kprintf("[ZLAC] Reconnect Step 2: Start Node\n");
+            zlac_nmt_start();                   // 发送 NMT Start
+            recover_step = 2;
+        }
+        // 再下一个 500ms 周期，配置 PDO
+        else if (recover_step == 2) {
+            rt_kprintf("[ZLAC] Reconnect Step 3: Config PDO\n");
+            if (s_velocity_mode_ready) {
+                zlac_config_pdo_for_velocity_mode();
+            } else if (s_position_mode_ready) {
+                zlac_config_pdo_for_position_mode();
+            }
+            recover_step = 3;
+        }
+        // 配置完成，下一次循环重新尝试 SDO 探测来验证是否真正恢复
+        else if (recover_step == 3) {
+            uint8_t err_reg;
+            if (zlac_sdo_read(0x1001, 0, &err_reg, 1) == RT_EOK) {
+                rt_kprintf("[ZLAC] Communication restored!\n");
+                s_online = RT_TRUE;
+                s_fail_count = 0;
+                recover_step = 0; // 恢复正常，状态机归位
+            } else {
+                // 没恢复成功，回到 step 0，等下一个 15 秒再试
+                recover_step = 0;
             }
         }
     }
-		
-		// 发送故障码
-		if (fault != last_fault) {
-				last_fault = fault;
-				PacketReportMotorFaultTypeDef pkt;
-				pkt.sub_cmd = MOTOR_SUB_FAULT;
-				pkt.fault_code = fault;
-				uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
-		}
-		// 发送在线/离线
-		if (s_online != last_online) {
-				last_online = s_online;
-				PacketReportMotorOnlineTypeDef pkt;
-				pkt.sub_cmd = MOTOR_SUB_ONLINE;
-				pkt.online = s_online;
-				uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
-		}
+
+    // ==========================================================
+    // 3. 状态与故障上报
+    // ==========================================================
+    if (s_online) { // 只有在在线时，才去读故障码，防止离线卡死
+        uint32_t fault = zlac_get_fault_code();
+        if (fault != last_fault) {
+            last_fault = fault;
+            PacketReportMotorFaultTypeDef pkt;
+            pkt.sub_cmd = MOTOR_SUB_FAULT;
+            pkt.fault_code = fault;
+            uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
+        }
+    }
+
+    // 上报在线/离线状态变化
+    if (s_online != last_online) {
+        last_online = s_online;
+        PacketReportMotorOnlineTypeDef pkt;
+        pkt.sub_cmd = MOTOR_SUB_ONLINE;
+        pkt.online = s_online;
+        uart_packet_send(PKT_FUNC_MOTOR, &pkt, sizeof(pkt));
+    }
 }
 
 rt_bool_t zlac_is_online(void)
@@ -1934,10 +2079,16 @@ static void can_rx_thread_entry(void *param)
 									// 速度反馈（4字节）
 									s_actual_vel_left = (int16_t)(d[0] | (d[1]<<8));
 									s_actual_vel_right = (int16_t)(d[2] | (d[3]<<8));
+								  if(s_right_motor_reverse){
+										s_actual_vel_right = - s_actual_vel_right;
+									}
 							} else if (id == ZLAC_COBID_TPDO2(ZLAC_NODE_ID) && len == 8) {
 									// 位置反馈（8字节）
 									s_actual_pos_left = (int32_t)(d[0] | (d[1]<<8) | (d[2]<<16) | (d[3]<<24));
 									s_actual_pos_right = (int32_t)(d[4] | (d[5]<<8) | (d[6]<<16) | (d[7]<<24));
+									if(s_right_motor_reverse){
+										s_actual_pos_right = - s_actual_pos_right;
+									}
 							}					
         }
     }
